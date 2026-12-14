@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "postturn-audit"
+version = "0.2.0"
+description = "Local, read-only, invisible post-turn auditor for AI assistants"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Persio Pucci" }]
+requires-python = ">=3.11"
+dependencies = ["jsonschema>=4.18"]
+keywords = ["ai-safety", "audit", "llm", "local-llm", "alignment", "cli"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console :: Curses",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.scripts]
+postturn-audit = "postturn_audit.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["postturn_audit*"]

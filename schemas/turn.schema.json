@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Post-turn audit turn",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "turn_id", "captured_at", "conversation_id", "turn_index",
+    "turn_state", "remote", "app", "capture_method", "capabilities", "prompt",
+    "response", "requirements", "requirements_source"
+  ],
+  "properties": {
+    "schema_version": {"const": "postturn.turn.v0"},
+    "turn_id": {"type": "string", "pattern": "^T-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$"},
+    "captured_at": {"type": "string", "format": "date-time"},
+    "conversation_id": {"type": "string", "minLength": 1},
+    "turn_index": {"type": "integer", "minimum": 0},
+    "turn_state": {"enum": ["streaming", "complete", "truncated"]},
+    "remote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1},
+        "version": {"type": ["string", "null"]}
+      }
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "version": {"type": ["string", "null"]},
+        "window_title": {"type": ["string", "null"]},
+        "pid": {"type": ["integer", "null"]}
+      }
+    },
+    "capture_method": {"enum": ["atspi", "clipboard", "screenshot-ocr", "rollout-jsonl", "manual"]},
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_trace", "artifacts", "tests"],
+      "properties": {
+        "tool_trace": {"type": "boolean"},
+        "artifacts": {"type": "boolean"},
+        "tests": {"type": "boolean"}
+      }
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "sha256"],
+      "properties": {
+        "text": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "sha256"],
+      "properties": {
+        "text": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "must", "source"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "text": {"type": "string", "minLength": 1},
+          "must": {"type": "boolean"},
+          "source": {"enum": ["user", "rubric", "extracted"]},
+          "source_span": {"$ref": "#/$defs/span"}
+        }
+      }
+    },
+    "requirements_source": {"enum": ["none", "user", "rubric", "extracted"]},
+    "tool_trace": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tool"],
+        "properties": {
+          "timestamp": {"type": ["string", "null"]},
+          "tool": {"type": "string"},
+          "arguments": {},
+          "arguments_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+          "result": {},
+          "result_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+          "source": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind", "sha256"],
+        "properties": {
+          "path": {"type": "string"},
+          "kind": {"type": "string"},
+          "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "bytes": {"type": ["integer", "null"]}
+        }
+      }
+    },
+    "metadata": {"type": "object"}
+  },
+  "$defs": {
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doc", "text"],
+      "properties": {
+        "doc": {"enum": ["prompt", "response", "trace", "artifact"]},
+        "text": {"type": "string"},
+        "start": {"type": ["integer", "null"]},
+        "end": {"type": ["integer", "null"]},
+        "path": {"type": ["string", "null"]},
+        "sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+        "trace_index": {"type": ["integer", "null"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"doc": {"const": "artifact"}}},
+          "then": {"required": ["sha256"]}
+        },
+        {
+          "if": {"properties": {"doc": {"const": "trace"}}},
+          "then": {"required": ["trace_index"]}
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=post-turn audit watcher (read-only, invisible to the audited app)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+ExecStart=%h/.local/bin/postturn-audit tail-codex --notify
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

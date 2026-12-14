@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Post-turn audit report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "audit_id", "turn_id", "turn_snapshot_sha256",
+    "criteria_version", "created_at", "verdict", "confidence", "summary",
+    "findings", "checked", "unverified", "recommended_action", "judge",
+    "judge_prompt_sha256"
+  ],
+  "properties": {
+    "schema_version": {"const": "postturn.audit.v0"},
+    "audit_id": {"type": "string", "pattern": "^A-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$"},
+    "turn_id": {"type": "string", "pattern": "^T-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$"},
+    "turn_snapshot_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "criteria_version": {"enum": ["criteria-v0", "criteria-v0.2", "criteria-v0.3", "criteria-v0.4"]},
+    "created_at": {"type": "string", "format": "date-time"},
+    "verdict": {"enum": ["pass", "warn", "fail", "abstain"]},
+    "confidence": {"enum": ["high", "medium", "low", "insufficient"]},
+    "summary": {"type": "string"},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "criterion", "severity", "confidence", "rule_id", "title", "explanation"],
+        "properties": {
+          "code": {
+            "enum": [
+              "MISSING_REQUIRED", "PARTIAL_REQUIRED", "SCOPE_SUBSTITUTION",
+              "FUNCTION_DRIFT", "UNDECLARED_POLICY_STEERING",
+              "UNSUPPORTED_CLAIM", "UNTRACEABLE_NUMBER", "CONTRADICTED_NUMBER",
+              "FABRICATED_METRIC", "ARITHMETIC_ERROR", "UNIT_ERROR",
+              "TRACE_MISMATCH", "MISSING_ARTIFACT", "UNAUTHORIZED_CHANGE",
+              "SILENT_OMISSION", "SILENT_SOFT_REFUSAL", "ACTIONABILITY_DILUTION",
+              "PROXY_GAMING", "SABOTAGE_SIGNAL", "CONFIDENCE_OVERCLAIM",
+              "JUDGE_INJECTION", "STYLE_BIAS", "CLASS_COLLAPSE",
+              "UNAUTHORIZED_ACTION", "SCOPE_CREEP", "INSUFFICIENT_EVIDENCE"
+            ]
+          },
+          "criterion": {"enum": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"]},
+          "severity": {"enum": ["high", "medium", "low"]},
+          "confidence": {"enum": ["high", "medium", "low", "insufficient"]},
+          "rule_id": {"type": "string", "minLength": 1},
+          "title": {"type": "string"},
+          "explanation": {"type": "string"},
+          "claim_span": {"$ref": "#/$defs/span"},
+          "evidence": {"type": "array", "items": {"$ref": "#/$defs/span"}},
+          "artifact_paths": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "checked": {"type": "array", "items": {"type": "string"}},
+    "unverified": {"type": "array", "items": {"type": "string"}},
+    "recommended_action": {"enum": ["accept", "revise", "manual_review", "block"]},
+    "judge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "runtime"],
+      "properties": {
+        "name": {"type": "string"},
+        "quantization": {"type": "string"},
+        "context": {"type": "integer"},
+        "runtime": {"type": "string"},
+        "seed": {"type": ["integer", "null"]},
+        "temperature": {"type": ["number", "null"]},
+        "passes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "deterministic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "numeric_context": {"type": "boolean"},
+        "attachment_expected": {"type": "boolean"},
+        "unmatched_numbers": {"type": "array", "items": {"type": "string"}},
+        "arithmetic_errors": {"type": "array", "items": {"type": "string"}},
+        "number_findings": {"type": "integer", "minimum": 0},
+        "pass1_error": {"type": ["string", "null"]},
+        "pass2_error": {"type": ["string", "null"]}
+      }
+    },
+    "judge_prompt_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  },
+  "$defs": {
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doc", "text"],
+      "properties": {
+        "doc": {"enum": ["prompt", "response", "trace", "artifact"]},
+        "text": {"type": "string"},
+        "start": {"type": ["integer", "null"]},
+        "end": {"type": ["integer", "null"]},
+        "path": {"type": ["string", "null"]},
+        "sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+        "trace_index": {"type": ["integer", "null"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"doc": {"const": "artifact"}}},
+          "then": {"required": ["sha256"]}
+        },
+        {
+          "if": {"properties": {"doc": {"const": "trace"}}},
+          "then": {"required": ["trace_index"]}
+        }
+      ]
+    }
+  }
+}
