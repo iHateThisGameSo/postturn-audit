@@ -315,6 +315,13 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                 now = time.monotonic()
                 if now - last_reload >= 1.5:
                     all_turns = store.list_turns(limit=100)
+                    # Map each conversation_id to its earliest prompt as a readable session name.
+                    session_names: dict[str, str] = {}
+                    for t in reversed(all_turns):
+                        cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
+                        if cid not in session_names:
+                            first_txt = str((t["snapshot"].get("prompt") or {}).get("text", "")).replace("\n", " ").strip()
+                            session_names[cid] = first_txt[:26] if first_txt else cid[:14]
                     current_filter = FILTERS[filter_idx]
                     current_source = SOURCE_FILTERS[source_filter_idx]
                     filtered = []
@@ -325,6 +332,8 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                         a = store.get_audit_for_turn(t["turn_id"])
                         v = a["verdict"] if a else "pending"
                         if current_filter == "all" or v == current_filter:
+                            cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
+                            t["session_name"] = session_names.get(cid, cid[:14])
                             filtered.append((t, a, store.is_turn_reviewed(t["turn_id"])))
                     rows = filtered
                     stats = store.stats()
@@ -415,9 +424,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                 else ("GRK" if "grok" in app_raw else ("CDX" if "codex" in app_raw else "APP"))
                             )
                             ts = _short_time(str(t["captured_at"]))
-                            line1 = f" {verdict:7} {src_tag} {ts} {f_cnt}f{rev_tag}"
-                            preview = t["snapshot"]["prompt"]["text"].replace("\n", " ")[: max(8, left_w - 4)]
-                            line2 = f"   {preview}"
+                            sname = str(t.get("session_name") or "")[: max(8, left_w - 22)]
+                            line1 = f" {verdict:4} {src_tag} {ts} {f_cnt}f{rev_tag}"
+                            preview = t["snapshot"]["prompt"]["text"].replace("\n", " ")[: max(8, left_w - 6)]
+                            line2 = f"   [{sname}] {preview}" if sname and sname != preview[: len(sname)] else f"   {preview}"
                             is_sel = row_i == selected
                             attr1 = curses.A_REVERSE if is_sel else 0
                             if verdict == "FAIL":

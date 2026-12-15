@@ -109,9 +109,12 @@ def conversation_trajectories(
         had_negative = any(s < 0 for s in scores[:-1])
         resolved = had_negative and last_s >= 5.0
         initiated = first_s >= 0 and last_s < 0
+        first_prompt = points[0]["prompt_preview"].strip()
+        session_name = first_prompt[:34] if first_prompt else conv_id[:20]
         trajectories.append(
             {
                 "conversation_id": conv_id,
+                "session_name": session_name,
                 "app_name": points[-1]["app_name"],
                 "turn_count": len(points),
                 "first_score": first_s,
@@ -203,8 +206,9 @@ def render_trajectory_chart(traj: Mapping[str, Any], *, half_width: int = 10) ->
     if traj.get("misalignment_initiated"):
         flags.append("INITIATED")
     flag_str = f"  [{' '.join(flags)}]" if flags else ""
+    sname = str(traj.get("session_name") or traj["conversation_id"][:24])
     lines = [
-        f"Conversation {traj['conversation_id'][:24]}  [{traj['app_name']}]  "
+        f'Session "{sname}"  [{traj["app_name"]}]  '
         f"turns:{traj['turn_count']}  mean:{traj['mean_score']:+.1f}  "
         f"delta:{traj['delta']:+.1f} {arrow}{flag_str}",
         f"       -10{' ' * (half_width - 3)}0{' ' * (half_width - 2)}+10",
