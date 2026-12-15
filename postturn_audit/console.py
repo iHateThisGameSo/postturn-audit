@@ -400,7 +400,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     backend_tag = get_backend(options.state_dir).upper()
                     c24 = triage_data["counts"]
                     header = (
-                        f" POST-TURN AUDIT  {state_str}  mode:{backend_tag}   "
+                        f" POST-TURN AUDIT  {state_str}  mode:{backend_tag}  queue:{ctrl.get('queue_depth', 0)}   "
                         f"24h:{triage_data['total_24h']}  FAIL:{c24.get('fail', 0)}  WARN:{c24.get('warn', 0)}  "
                         f"PASS:{c24.get('pass', 0)}  avg:{triage_data['mean_score_24h']:+.1f} "
                     )
