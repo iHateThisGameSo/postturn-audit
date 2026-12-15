@@ -36,6 +36,7 @@ def parse_agy_transcript(
     provider = "Google"
 
     turns: list[ExtractedTurn] = []
+    prior_chunks: list[str] = []
     current_prompt: str | None = None
     current_tools: list[dict[str, Any]] = []
     pending_tool_idx: int | None = None
@@ -45,6 +46,7 @@ def parse_agy_transcript(
         if current_prompt and response_text:
             idx = len(turns)
             key = sha256_text(f"agy:{session_id}:{sha256_text(current_prompt)}:{sha256_text(response_text)}")
+            prior_blob = "\n".join(prior_chunks)[-8000:] if prior_chunks else ""
             turns.append(
                 ExtractedTurn(
                     turn_key=key,
@@ -57,8 +59,12 @@ def parse_agy_transcript(
                     provider=provider,
                     app_name="Antigravity",
                     tool_trace=list(current_tools),
+                    prior_context=prior_blob,
                 )
             )
+            prior_chunks.append(f"{current_prompt}\n{response_text}")
+            if len(prior_chunks) > 8:
+                del prior_chunks[:-8]
         current_prompt = None
         current_tools = []
         pending_tool_idx = None

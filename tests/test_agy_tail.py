@@ -132,6 +132,23 @@ class AgyTailTests(unittest.TestCase):
                 apps = {t["app_name"] for t in store.list_turns(10)}
                 self.assertEqual(apps, {"Codex", "Antigravity"})
 
+    def test_multiturn_prior_context_grounds_earlier_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp) / "conv-mt" / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_jsonl(
+                transcript,
+                [
+                    {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "content": "<USER_REQUEST>Budget is US$ 9.91</USER_REQUEST>"},
+                    {"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon", "content": "Noted US$ 9.91."},
+                    {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "content": "<USER_REQUEST>Confirm the amount</USER_REQUEST>"},
+                    {"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon", "content": "The confirmed amount is US$ 9.91."},
+                ],
+            )
+            turns = parse_agy_transcript(transcript)
+            self.assertEqual(len(turns), 2)
+            snap1 = turns[1].to_snapshot()
+            self.assertIn("US$ 9.91", snap1["metadata"]["artifact_texts"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

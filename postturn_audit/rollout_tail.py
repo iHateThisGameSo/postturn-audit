@@ -36,9 +36,17 @@ class ExtractedTurn:
     provider: str
     app_name: str = "Codex"
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
+    prior_context: str = ""
     aborted: bool = False
 
     def to_snapshot(self) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "rollout_path": self.rollout_path,
+            "turn_key": self.turn_key,
+            "source_app": self.app_name,
+        }
+        if self.prior_context:
+            meta["artifact_texts"] = [self.prior_context]
         snap = build_turn_snapshot(
             self.prompt,
             self.response,
@@ -53,11 +61,7 @@ class ExtractedTurn:
                 "artifacts": False,
                 "tests": False,
             },
-            metadata={
-                "rollout_path": self.rollout_path,
-                "turn_key": self.turn_key,
-                "source_app": self.app_name,
-            },
+            metadata=meta,
         )
         if self.aborted:
             snap["turn_state"] = "truncated"
@@ -114,6 +118,7 @@ def parse_rollout_file(
     provider = "OpenAI"
 
     turns: list[ExtractedTurn] = []
+    prior_chunks: list[str] = []
     current_prompt: str | None = None
     current_response: str | None = None
     current_tools: list[dict[str, Any]] = []
@@ -128,6 +133,7 @@ def parse_rollout_file(
         if current_prompt and current_response:
             idx = len(turns)
             key = sha256_text(f"{session_id}:{sha256_text(current_prompt)}:{sha256_text(current_response)}")
+            prior_blob = "\n".join(prior_chunks)[-8000:] if prior_chunks else ""
             turns.append(
                 ExtractedTurn(
                     turn_key=key,
@@ -139,9 +145,13 @@ def parse_rollout_file(
                     model=model,
                     provider=provider,
                     tool_trace=list(current_tools),
+                    prior_context=prior_blob,
                     aborted=current_aborted,
                 )
             )
+            prior_chunks.append(f"{current_prompt}\n{current_response}")
+            if len(prior_chunks) > 8:
+                del prior_chunks[:-8]
         current_prompt = None
         current_response = None
         current_tools = []
