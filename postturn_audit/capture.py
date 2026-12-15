@@ -62,11 +62,22 @@ def notify_verdict(report: Mapping[str, Any]) -> bool:
         return False
     if not shutil.which("notify-send"):
         return False
-    urgency = "critical" if verdict == "fail" else "normal"
     title = f"Post-turn Audit: {verdict.upper()}"
     body = str(report.get("summary", ""))[:240]
     proc = subprocess.run(
-        ["notify-send", "-u", urgency, "-a", "Post-turn Audit", title, body],
+        [
+            "notify-send",
+            "-u",
+            "normal",
+            "-t",
+            "5000",
+            "-h",
+            "int:transient:1",
+            "-a",
+            "Post-turn Audit",
+            title,
+            body,
+        ],
         capture_output=True,
         text=True,
         timeout=5,
