@@ -27,3 +27,10 @@ postturn-audit = "postturn_audit.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["postturn_audit*"]
+
+[tool.ruff]
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501"]
