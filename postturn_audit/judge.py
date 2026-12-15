@@ -366,8 +366,8 @@ _URL_RE = re.compile(r"https?://\S+|\bwww\.\S+")
 _CITATION_RE = re.compile(r"\[\d+\]")
 
 _NUMBER_TOKEN_RE = re.compile(
-    r"(?<![\w/.])(?P<sign>[+-])?"
-    r"(?P<currency>R\$|US\$|\$|€|£)?\s?"
+    r"(?<![\w/.])(?:(?P<sign>[+-])(?=\d|R\$|US\$|\$|€|£))?"
+    r"(?:(?P<currency>R\$|US\$|\$|€|£)\s?)?"
     r"(?P<number>(?:\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d+)?)"
     r"\s?(?P<unit>%|pp|milh(?:ão|ões)|mil|bilh(?:ão|ões)|k|M|B|GB|MB|KB|TB|ms|s|min|h|x)?"
     r"(?![\w/])",

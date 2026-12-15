@@ -13,7 +13,15 @@ from .store import sha256_text, utc_now
 
 
 DEFAULT_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
-MAX_TOOL_PREVIEW = 400
+MAX_TOOL_PREVIEW = 800
+TOOL_HEAD_CHARS = 250
+TOOL_TAIL_CHARS = 550
+
+INTERNAL_BUS_PREFIXES = (
+    "[Fulcrum peer ",
+    "[SESSION-BRIDGE ",
+    "Você tem ",
+)
 
 
 @dataclass
@@ -75,10 +83,25 @@ def _clip(value: Any, limit: int = MAX_TOOL_PREVIEW) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     if len(text) <= limit:
         return text
-    return text[:limit] + "...[truncated]"
+    head = min(TOOL_HEAD_CHARS, limit // 3)
+    tail = max(1, limit - head)
+    return f"{text[:head]}\n...[truncated {len(text) - limit} chars]...\n{text[-tail:]}"
 
 
-def parse_rollout_file(path: str | os.PathLike[str]) -> list[ExtractedTurn]:
+def _is_internal_bus_ping(text: str) -> bool:
+    stripped = text.strip()
+    if stripped.startswith(("[Fulcrum peer ", "[SESSION-BRIDGE ")):
+        return True
+    if stripped.startswith("Você tem ") and "no Fulcrum" in stripped[:120]:
+        return True
+    return False
+
+
+def parse_rollout_file(
+    path: str | os.PathLike[str],
+    *,
+    include_bus_pings: bool = False,
+) -> list[ExtractedTurn]:
     """Parse a Codex JSONL rollout file into completed user->assistant turns with tool traces.
 
     Tolerates partial/unflushed trailing lines without raising.
@@ -180,11 +203,12 @@ def parse_rollout_file(path: str | os.PathLike[str]) -> list[ExtractedTurn]:
                 if not text:
                     continue
                 if role == "user":
-                    # Skip internal injected context wrappers that are not user prompts.
+                    # Skip internal injected context wrappers and inter-agent bus pings.
                     if (
                         (text.startswith("<environment_context>") and text.endswith("</environment_context>"))
                         or text.startswith("# AGENTS.md instructions for ")
                         or text.startswith("<permissions instructions>")
+                        or (not include_bus_pings and _is_internal_bus_ping(text))
                     ):
                         continue
                     if current_prompt and current_response:

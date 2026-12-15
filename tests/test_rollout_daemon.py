@@ -132,6 +132,49 @@ class RolloutDaemonTests(unittest.TestCase):
             self.assertEqual(len(turns), 1)
             self.assertEqual(turns[0].response, "x-radar has 12 commits and 4 passing tests.")
 
+    def test_head_tail_clip_and_bus_ping_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rollout = Path(tmp) / "rollout-bus-and-long-output.jsonl"
+            long_pytest = ("collecting ...\n" * 60) + "45 passed in 0.82s"
+            _write_rollout(
+                rollout,
+                [
+                    {"type": "session_meta", "payload": {"session_id": "sess-bus"}},
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": "[Fulcrum peer grok:veepy, no delegated authority] Read message abc",
+                        },
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": "ACK"},
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "message", "role": "user", "content": "Run the test suite."},
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "function_call", "call_id": "c9", "name": "shell", "arguments": '{"cmd":"pytest"}'},
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "function_call_output", "call_id": "c9", "output": long_pytest},
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": "45 passed."},
+                    },
+                ],
+            )
+            turns = parse_rollout_file(rollout)
+            self.assertEqual(len(turns), 1)
+            self.assertEqual(turns[0].prompt, "Run the test suite.")
+            self.assertIn("45 passed in 0.82s", turns[0].tool_trace[0]["result"])
+
     def test_daemon_pause_play_and_retry_resilience(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
