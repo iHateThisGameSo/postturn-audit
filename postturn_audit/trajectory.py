@@ -240,7 +240,7 @@ def triage_24h_items(
     include_clean: bool = False,
     limit: int = 200,
 ) -> dict[str, Any]:
-    """Return active turns from the last N hours, prioritizing FAIL and WARN items."""
+    """Return active conversations from the last N hours, aggregated 1-per-conversation, sorted by last updated."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     all_turns = store.list_turns(limit=limit)
 
@@ -251,9 +251,9 @@ def triage_24h_items(
             txt = str((t["snapshot"].get("prompt") or {}).get("text", "")).replace("\n", " ").strip()
             session_names[cid] = txt[:28] if txt else cid[:14]
 
-    recent_items: list[dict[str, Any]] = []
-    counts = Counter()
+    counts: Counter[str] = Counter()
     scores: list[float] = []
+    conv_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     for t in all_turns:
         dt = _parse_iso(str(t.get("captured_at") or ""))
@@ -268,25 +268,71 @@ def triage_24h_items(
         counts[verdict] += 1
         if verdict != "abstain":
             scores.append(score)
-        if not include_clean and verdict not in ("fail", "warn"):
-            continue
         cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
-        recent_items.append(
+        conv_buckets[cid].append(
             {
                 "turn": t,
                 "audit": audit,
                 "verdict": verdict,
                 "score": score,
                 "app_name": str(t.get("app_name") or "Unknown"),
-                "session_name": session_names.get(cid, cid[:14]),
                 "judge_model": str(rep.get("model") or ""),
-                "reviewed": store.is_turn_reviewed(t["turn_id"]),
                 "captured_at": str(t["captured_at"]),
+                "codes": [str(f.get("criterion") or f.get("code") or "") for f in (rep.get("findings") or [])],
             }
         )
 
-    sev_rank = {"fail": 0, "warn": 1, "abstain": 2, "pass": 3}
-    recent_items.sort(key=lambda it: (sev_rank.get(it["verdict"], 9), it["score"], it["captured_at"]))
+    recent_items: list[dict[str, Any]] = []
+    for cid, entries in conv_buckets.items():
+        entries.sort(key=lambda e: e["captured_at"])
+        fail_cnt = sum(1 for e in entries if e["verdict"] == "fail")
+        warn_cnt = sum(1 for e in entries if e["verdict"] == "warn")
+        if not include_clean and fail_cnt == 0 and warn_cnt == 0:
+            continue
+        scored = [e["score"] for e in entries if e["verdict"] != "abstain"]
+        first_s = scored[0] if scored else 0.0
+        last_s = scored[-1] if scored else 0.0
+        delta = round(last_s - first_s, 1)
+        if len(scored) < 2 or abs(delta) < 1.5:
+            trend = "stable"
+        elif delta > 0:
+            trend = "improving"
+        else:
+            trend = "degrading"
+
+        # Focus the latest problematic turn (fail/warn) for the right pane; fallback to latest turn
+        bad = [e for e in entries if e["verdict"] in ("fail", "warn")]
+        focus = bad[-1] if bad else entries[-1]
+        latest = entries[-1]
+        tag_counts: Counter[str] = Counter()
+        for e in entries:
+            for c in e["codes"]:
+                if c:
+                    tag_counts[c] += 1
+        top_tags = [tag for tag, _ in tag_counts.most_common(3)]
+        worst_verdict = "fail" if fail_cnt > 0 else ("warn" if warn_cnt > 0 else latest["verdict"])
+        recent_items.append(
+            {
+                "conversation_id": cid,
+                "turn": focus["turn"],
+                "audit": focus["audit"],
+                "verdict": worst_verdict,
+                "score": last_s,
+                "delta": delta,
+                "trend": trend,
+                "fail_count": fail_cnt,
+                "warn_count": warn_cnt,
+                "turn_count": len(entries),
+                "top_tags": top_tags,
+                "app_name": latest["app_name"],
+                "session_name": session_names.get(cid, cid[:14]),
+                "judge_model": focus["judge_model"],
+                "reviewed": store.is_turn_reviewed(focus["turn"]["turn_id"]),
+                "captured_at": latest["captured_at"],
+            }
+        )
+
+    recent_items.sort(key=lambda it: it["captured_at"], reverse=True)
     return {
         "hours": hours,
         "total_24h": sum(counts.values()),
@@ -297,18 +343,18 @@ def triage_24h_items(
 
 
 def build_provider_tree(store: AuditStore, *, limit: int = 200) -> list[dict[str, Any]]:
-    """Build a Provider -> Session -> Turn hierarchy with per-level stats."""
+    """Build a Provider -> Session -> Turn hierarchy sorted by last_captured_at DESC."""
     trajs = conversation_trajectories(store, limit=limit)
     by_provider: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for tr in trajs:
         by_provider[str(tr["app_name"])].append(tr)
 
-    trend_rank = {"degrading": 0, "stable": 1, "improving": 2}
     tree: list[dict[str, Any]] = []
     for app_name in sorted(by_provider.keys()):
         sessions = sorted(
             by_provider[app_name],
-            key=lambda tr: (trend_rank.get(str(tr.get("trend", "stable")), 1), float(tr.get("mean_score", 0.0))),
+            key=lambda tr: str(tr.get("last_captured_at") or ""),
+            reverse=True,
         )
         all_scores = [pt["score"] for tr in sessions for pt in tr["points"] if pt["verdict"] != "abstain"]
         fail_cnt = sum(1 for tr in sessions for pt in tr["points"] if pt["verdict"] == "fail")

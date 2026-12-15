@@ -465,8 +465,11 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                 jtag = _judge_tag(it.get("judge_model", ""))
                                 fb = fb_map.get(str(it["audit"]["audit_id"]), "")
                                 fb_tag = f" [{fb.upper()}]" if fb else ""
-                                l1 = f" {v:4} {_src_tag(it['app_name'])}/{jtag} {it['score']:+5.1f} {_short_time(it['captured_at'])}{rev}{fb_tag}"
-                                l2 = f"   [{it['session_name']}]"
+                                tr_arrow = {"improving": "↗", "degrading": "↘", "stable": "→"}.get(str(it.get("trend", "stable")), "→")
+                                cnt_tag = f"{it.get('fail_count', 0)}F/{it.get('warn_count', 0)}W"
+                                tags_str = " ".join(f"#{tg}" for tg in (it.get("top_tags") or [])[:2])
+                                l1 = f" {v:4} {_src_tag(it['app_name'])}/{jtag} {it['score']:+4.1f}{tr_arrow} {_short_time(it['captured_at'])} {cnt_tag}{rev}{fb_tag}"
+                                l2 = f"   [{it['session_name'][:22]}] {tags_str}".rstrip()
                                 is_sel = idx == triage_idx
                                 attr1 = curses.A_REVERSE if is_sel else 0
                                 attr1 |= curses.color_pair(1 if v == "FAIL" else 2) | curses.A_BOLD
@@ -491,7 +494,9 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                 elif node["kind"] == "session":
                                     s = node["data"]
                                     arrow = "▾" if node["open"] else "▸"
-                                    txt = f"  {arrow} [{s['mean_score']:+4.1f}] {s['session_name']} ({s['turn_count']}t)"
+                                    tr_arrow = {"improving": "↗", "degrading": "↘", "stable": "→"}.get(str(s.get("trend", "stable")), "→")
+                                    ts_short = _short_time(str(s.get("last_captured_at") or ""))
+                                    txt = f"  {arrow} [{s['last_score']:+4.1f}{tr_arrow}] {s['session_name'][:20]} ({s['turn_count']}t {ts_short})"
                                     attr |= curses.color_pair(1 if s["min_score"] < -4 else (2 if s["min_score"] < 0 else 3))
                                 else:
                                     pt = node["data"]
