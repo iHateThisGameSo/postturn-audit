@@ -13,6 +13,7 @@ from typing import Any, Callable
 from .agy_tail import discover_agy_transcripts, parse_agy_transcript
 from .capture import notify_verdict
 from .grok_atspi import poll_grok_atspi
+from .grok_cdp import poll_grok_cdp
 from .judge import JudgeConfig, audit_turn
 from .rollout_tail import discover_rollout_files, load_tail_state, parse_rollout_file, save_tail_state
 from .store import AuditStore, default_db_path, utc_now
@@ -208,7 +209,7 @@ class RolloutDaemon:
                     seen.add(turn.turn_key)
                     added += 1
         if "grok" in self.options.sources:
-            for turn in poll_grok_atspi():
+            for turn in (poll_grok_cdp() or poll_grok_atspi()):
                 if turn.turn_key not in seen:
                     seen.add(turn.turn_key)
                     added += 1
@@ -245,9 +246,9 @@ class RolloutDaemon:
             mtimes[key_path] = mtime
 
         if "grok" in self.options.sources:
-            for turn in poll_grok_atspi():
+            for turn in (poll_grok_cdp() or poll_grok_atspi()):
                 if turn.turn_key not in seen:
-                    pending.append((Path("atspi://grok-bot"), 0.0, turn))
+                    pending.append((Path(turn.rollout_path), 0.0, turn))
 
         write_control({"last_heartbeat": utc_now(), "queue_depth": len(pending)}, self.state_dir)
         if not pending:
