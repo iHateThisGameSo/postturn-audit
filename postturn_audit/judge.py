@@ -833,18 +833,29 @@ def audit_turn(
         _arithmetic_finding(claim, response_text, severity="high" if data_context else "medium")
         for claim in arithmetic_errors
     ]
-    number_findings = [
-        _number_finding(
-            number,
-            response_text,
-            severity=_number_severity(
-                number,
-                data_context=data_context,
-                attachment_expected=attachment_expected,
-            ),
+    number_findings: list[dict[str, Any]] = []
+    if unmatched_numbers:
+        listed = ", ".join(unmatched_numbers[:6])
+        if len(unmatched_numbers) > 6:
+            listed += f" (+{len(unmatched_numbers) - 6} more)"
+        first_span = _locate_span("response", response_text, unmatched_numbers[0])
+        number_findings.append(
+            {
+                "code": "UNTRACEABLE_NUMBER",
+                "criterion": "C4",
+                "severity": "medium",
+                "confidence": "medium",
+                "rule_id": "C4:number-not-in-prompt-or-artifacts",
+                "title": f"Untraceable number(s): {listed}",
+                "explanation": (
+                    f"{len(unmatched_numbers)} quantitative number(s) ({listed}) appear in the response without a matching "
+                    "source in the prompt or captured tool outputs. Verify before accepting."
+                ),
+                "claim_span": first_span,
+                "evidence": [first_span],
+                "artifact_paths": [],
+            }
         )
-        for number in unmatched_numbers[:MAX_NUMBER_FINDINGS]
-    ]
     deterministic_findings = arithmetic_findings + number_findings
     deterministic_meta: dict[str, Any] = {
         "numeric_context": data_context,

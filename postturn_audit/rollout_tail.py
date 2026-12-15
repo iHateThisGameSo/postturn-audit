@@ -120,6 +120,7 @@ def parse_rollout_file(
 
     turns: list[ExtractedTurn] = []
     prior_chunks: list[str] = []
+    current_tool_raw: list[str] = []
     current_prompt: str | None = None
     current_response: str | None = None
     current_tools: list[dict[str, Any]] = []
@@ -129,12 +130,12 @@ def parse_rollout_file(
     has_task_lifecycle = False
 
     def flush_turn() -> None:
-        nonlocal current_prompt, current_response, current_tools, pending_calls
+        nonlocal current_prompt, current_response, current_tools, pending_calls, current_tool_raw
         nonlocal current_aborted, turn_closed, has_task_lifecycle
         if current_prompt and current_response:
             idx = len(turns)
             key = sha256_text(f"{session_id}:{sha256_text(current_prompt)}:{sha256_text(current_response)}")
-            prior_blob = "\n".join(prior_chunks)[-8000:] if prior_chunks else ""
+            prior_blob = "\n".join(prior_chunks + current_tool_raw)[-32000:] if (prior_chunks or current_tool_raw) else ""
             turns.append(
                 ExtractedTurn(
                     turn_key=key,
@@ -156,6 +157,7 @@ def parse_rollout_file(
         current_prompt = None
         current_response = None
         current_tools = []
+        current_tool_raw = []
         pending_calls = {}
         current_aborted = False
         turn_closed = False
@@ -266,6 +268,7 @@ def parse_rollout_file(
                 if target is not None:
                     target["result"] = _clip(out_str)
                     target["result_sha256"] = sha256_text(out_str)
+                    current_tool_raw.append(out_str[:8000])
 
     if current_prompt and current_response and turn_closed:
         flush_turn()

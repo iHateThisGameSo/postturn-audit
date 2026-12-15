@@ -272,18 +272,27 @@ class RolloutDaemon:
                     self._emit("auditing", {"turn_id": snap["turn_id"], "prompt": extracted.prompt[:80]})
                     active_backend = get_backend(self.state_dir)
                     if active_backend == "api" and self.audit_fn is audit_turn:
-                        from .openai_backend import DEFAULT_OPENAI_MODEL, call_openai_responses
+                        from .openai_backend import DEFAULT_KEY_ENV, DEFAULT_OPENAI_MODEL, call_openai_responses
 
-                        api_model = str(read_control(self.state_dir).get("api_model") or DEFAULT_OPENAI_MODEL)
-                        api_cfg = JudgeConfig(
-                            api_url=self.judge_config.api_url,
-                            model=api_model,
-                            timeout_seconds=self.judge_config.timeout_seconds,
-                            context=self.judge_config.context,
-                            temperature=self.judge_config.temperature,
-                            seed=self.judge_config.seed,
-                        )
-                        final_turn, report = audit_turn(snap, api_cfg, chat_fn=call_openai_responses)
+                        if not os.environ.get(DEFAULT_KEY_ENV, "").strip():
+                            write_control(
+                                {
+                                    "last_error": f"{DEFAULT_KEY_ENV} not in daemon env; fell back to LOCAL",
+                                },
+                                self.state_dir,
+                            )
+                            final_turn, report = self.audit_fn(snap, self.judge_config)
+                        else:
+                            api_model = str(read_control(self.state_dir).get("api_model") or DEFAULT_OPENAI_MODEL)
+                            api_cfg = JudgeConfig(
+                                api_url=self.judge_config.api_url,
+                                model=api_model,
+                                timeout_seconds=self.judge_config.timeout_seconds,
+                                context=self.judge_config.context,
+                                temperature=self.judge_config.temperature,
+                                seed=self.judge_config.seed,
+                            )
+                            final_turn, report = audit_turn(snap, api_cfg, chat_fn=call_openai_responses)
                     else:
                         final_turn, report = self.audit_fn(snap, self.judge_config)
                     store.append_turn(final_turn)
