@@ -18,7 +18,7 @@ from .store import AuditStore
 
 
 FILTERS = ("all", "fail", "warn", "abstain", "pass")
-SOURCE_FILTERS = ("all", "Codex", "Antigravity")
+SOURCE_FILTERS = ("all", "Codex", "Antigravity", "GrokBot")
 
 HELP_LINES = [
     "Navigation",
@@ -406,7 +406,11 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                             f_cnt = len((a["report"].get("findings") or [])) if a else 0
                             rev_tag = " ✓" if reviewed else ""
                             app_raw = str(t.get("app_name") or "").lower()
-                            src_tag = "AGY" if "anti" in app_raw else ("CDX" if "codex" in app_raw else "APP")
+                            src_tag = (
+                                "AGY"
+                                if "anti" in app_raw
+                                else ("GRK" if "grok" in app_raw else ("CDX" if "codex" in app_raw else "APP"))
+                            )
                             ts = _short_time(str(t["captured_at"]))
                             line1 = f" {verdict:7} {src_tag} {ts} {f_cnt}f{rev_tag}"
                             preview = t["snapshot"]["prompt"]["text"].replace("\n", " ")[: max(8, left_w - 4)]

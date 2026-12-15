@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from .agy_tail import discover_agy_transcripts, parse_agy_transcript
 from .capture import notify_verdict
+from .grok_atspi import poll_grok_atspi
 from .judge import JudgeConfig, audit_turn
 from .rollout_tail import discover_rollout_files, load_tail_state, parse_rollout_file, save_tail_state
 from .store import AuditStore, default_db_path, utc_now
@@ -130,7 +131,7 @@ def daemon_status(state_dir: Path | None = None) -> dict[str, Any]:
 class DaemonOptions:
     sessions_dir: Path | None = None
     agy_brain_dir: Path | None = None
-    sources: tuple[str, ...] = ("codex", "agy")
+    sources: tuple[str, ...] = ("codex", "agy", "grok")
     state_dir: Path | None = None
     db_path: Path | None = None
     poll_interval: float = 2.0
@@ -206,6 +207,11 @@ class RolloutDaemon:
                 if turn.turn_key not in seen:
                     seen.add(turn.turn_key)
                     added += 1
+        if "grok" in self.options.sources:
+            for turn in poll_grok_atspi():
+                if turn.turn_key not in seen:
+                    seen.add(turn.turn_key)
+                    added += 1
         state["audited_keys"] = list(seen)[-5000:]
         state["file_mtimes"] = mtimes
         save_tail_state(tpath, state)
@@ -237,6 +243,11 @@ class RolloutDaemon:
                 if turn.turn_key not in seen:
                     pending.append((file_path, mtime, turn))
             mtimes[key_path] = mtime
+
+        if "grok" in self.options.sources:
+            for turn in poll_grok_atspi():
+                if turn.turn_key not in seen:
+                    pending.append((Path("atspi://grok-bot"), 0.0, turn))
 
         write_control({"last_heartbeat": utc_now(), "queue_depth": len(pending)}, self.state_dir)
         if not pending:

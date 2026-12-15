@@ -35,6 +35,7 @@ class ExtractedTurn:
     model: str
     provider: str
     app_name: str = "Codex"
+    capture_method: str = "rollout-jsonl"
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
     prior_context: str = ""
     aborted: bool = False
@@ -51,7 +52,7 @@ class ExtractedTurn:
             self.prompt,
             self.response,
             app_name=self.app_name,
-            capture_method="rollout-jsonl",
+            capture_method=self.capture_method,
             provider=self.provider,
             model=self.model,
             conversation_id=self.session_id,
