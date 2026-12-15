@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .agy_tail import discover_agy_transcripts, parse_agy_transcript
 from .capture import notify_verdict
 from .judge import JudgeConfig, audit_turn
 from .rollout_tail import discover_rollout_files, load_tail_state, parse_rollout_file, save_tail_state
@@ -107,6 +108,8 @@ def daemon_status(state_dir: Path | None = None) -> dict[str, Any]:
 @dataclass
 class DaemonOptions:
     sessions_dir: Path | None = None
+    agy_brain_dir: Path | None = None
+    sources: tuple[str, ...] = ("codex", "agy")
     state_dir: Path | None = None
     db_path: Path | None = None
     poll_interval: float = 2.0
@@ -151,6 +154,21 @@ class RolloutDaemon:
         if self.on_event is not None:
             self.on_event(kind, payload)
 
+    def _iter_source_files(self) -> list[tuple[str, Path]]:
+        items: list[tuple[str, Path]] = []
+        if "codex" in self.options.sources:
+            for p in discover_rollout_files(self.options.sessions_dir, max_files=self.options.max_files):
+                items.append(("codex", p))
+        if "agy" in self.options.sources:
+            for p in discover_agy_transcripts(self.options.agy_brain_dir, max_files=self.options.max_files):
+                items.append(("agy", p))
+        return items
+
+    def _parse_source_file(self, source: str, file_path: Path) -> list[Any]:
+        if source == "agy":
+            return parse_agy_transcript(file_path)
+        return parse_rollout_file(file_path)
+
     def seed_existing(self) -> int:
         """Mark already-present turns as seen so live tail only audits new turns."""
         tpath = tail_state_path(self.state_dir)
@@ -158,12 +176,12 @@ class RolloutDaemon:
         seen = set(state.get("audited_keys", []))
         mtimes = dict(state.get("file_mtimes", {}))
         added = 0
-        for file_path in discover_rollout_files(self.options.sessions_dir, max_files=self.options.max_files):
+        for source, file_path in self._iter_source_files():
             try:
                 mtimes[str(file_path)] = file_path.stat().st_mtime
             except OSError:
                 continue
-            for turn in parse_rollout_file(file_path):
+            for turn in self._parse_source_file(source, file_path):
                 if turn.turn_key not in seen:
                     seen.add(turn.turn_key)
                     added += 1
@@ -186,7 +204,7 @@ class RolloutDaemon:
         mtimes = dict(state.get("file_mtimes", {}))
 
         pending = []
-        for file_path in discover_rollout_files(self.options.sessions_dir, max_files=self.options.max_files):
+        for source, file_path in self._iter_source_files():
             key_path = str(file_path)
             try:
                 mtime = file_path.stat().st_mtime
@@ -194,7 +212,7 @@ class RolloutDaemon:
                 continue
             if not self.options.backfill and mtimes.get(key_path) == mtime:
                 continue
-            for turn in parse_rollout_file(file_path):
+            for turn in self._parse_source_file(source, file_path):
                 if turn.turn_key not in seen:
                     pending.append((file_path, mtime, turn))
             mtimes[key_path] = mtime

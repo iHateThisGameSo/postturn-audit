@@ -34,6 +34,7 @@ class ExtractedTurn:
     response: str
     model: str
     provider: str
+    app_name: str = "Codex"
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
     aborted: bool = False
 
@@ -41,7 +42,7 @@ class ExtractedTurn:
         snap = build_turn_snapshot(
             self.prompt,
             self.response,
-            app_name="Codex",
+            app_name=self.app_name,
             capture_method="rollout-jsonl",
             provider=self.provider,
             model=self.model,
@@ -55,6 +56,7 @@ class ExtractedTurn:
             metadata={
                 "rollout_path": self.rollout_path,
                 "turn_key": self.turn_key,
+                "source_app": self.app_name,
             },
         )
         if self.aborted:

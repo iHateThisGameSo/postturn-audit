@@ -193,7 +193,13 @@ class RolloutDaemonTests(unittest.TestCase):
                 ],
             )
 
-            opts = DaemonOptions(sessions_dir=sessions, state_dir=state_dir, db_path=db_path, backfill=True)
+            opts = DaemonOptions(
+                sessions_dir=sessions,
+                sources=("codex",),
+                state_dir=state_dir,
+                db_path=db_path,
+                backfill=True,
+            )
 
             # Pause prevents auditing
             set_paused(True, state_dir)

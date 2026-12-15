@@ -103,8 +103,10 @@ def _parser() -> argparse.ArgumentParser:
     doctor_parser.add_argument("--app", default="ChatGPT")
     doctor_parser.add_argument("--model")
 
-    tail_parser = sub.add_parser("tail-codex", help="passively tail Codex JSONL rollouts and audit new turns")
+    tail_parser = sub.add_parser("tail-codex", help="passively tail Codex/AGY JSONL transcripts and audit new turns")
     tail_parser.add_argument("--sessions-dir", help="override ~/.codex/sessions directory")
+    tail_parser.add_argument("--agy-dir", help="override ~/.gemini/antigravity/brain directory")
+    tail_parser.add_argument("--sources", default="codex,agy", help="comma-separated sources: codex,agy")
     tail_parser.add_argument("--interval", type=float, default=2.0)
     tail_parser.add_argument("--notify", action="store_true")
     tail_parser.add_argument("--dry-run", action="store_true")
@@ -114,6 +116,8 @@ def _parser() -> argparse.ArgumentParser:
 
     console_parser = sub.add_parser("console", help="open live interactive CLI console with pause/play and history")
     console_parser.add_argument("--sessions-dir")
+    console_parser.add_argument("--agy-dir")
+    console_parser.add_argument("--sources", default="codex,agy")
     console_parser.add_argument("--interval", type=float, default=2.0)
     console_parser.add_argument("--notify", action="store_true")
     console_parser.add_argument("--no-tail", action="store_true", help="view history without starting background tailer")
@@ -127,6 +131,7 @@ def _parser() -> argparse.ArgumentParser:
 
     hist_parser = sub.add_parser("history", help="show filterable audit history with findings summary")
     hist_parser.add_argument("--verdict", choices=["fail", "warn", "abstain", "pass"])
+    hist_parser.add_argument("--source", help="filter by app source (e.g. Codex, Antigravity)")
     hist_parser.add_argument("--limit", type=int, default=30)
 
     exp_parser = sub.add_parser("explain", help="generate or print cached expanded explanation for a failed finding")
@@ -472,8 +477,11 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "tail-codex":
                 from .daemon import DaemonOptions, RolloutDaemon
 
+                sources = tuple(s.strip().lower() for s in str(args.sources).split(",") if s.strip()) or ("codex", "agy")
                 opts = DaemonOptions(
                     sessions_dir=Path(args.sessions_dir).expanduser() if args.sessions_dir else None,
+                    agy_brain_dir=Path(args.agy_dir).expanduser() if args.agy_dir else None,
+                    sources=sources,
                     poll_interval=args.interval,
                     notify=args.notify,
                     dry_run=args.dry_run,
@@ -498,8 +506,11 @@ def main(argv: list[str] | None = None) -> int:
                 from .console import run_console
                 from .daemon import DaemonOptions
 
+                sources = tuple(s.strip().lower() for s in str(args.sources).split(",") if s.strip()) or ("codex", "agy")
                 opts = DaemonOptions(
                     sessions_dir=Path(args.sessions_dir).expanduser() if args.sessions_dir else None,
+                    agy_brain_dir=Path(args.agy_dir).expanduser() if args.agy_dir else None,
+                    sources=sources,
                     poll_interval=args.interval,
                     notify=args.notify,
                     model=args.model,
@@ -523,6 +534,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(daemon_status(), ensure_ascii=False, indent=2))
             elif args.command == "history":
                 for item in store.list_turns(args.limit):
+                    if args.source and str(item.get("app_name", "")).lower() != str(args.source).lower():
+                        continue
                     audit = store.get_audit_for_turn(item["turn_id"])
                     verdict = audit["verdict"] if audit else "pending"
                     if args.verdict and verdict != args.verdict:
@@ -534,7 +547,8 @@ def main(argv: list[str] | None = None) -> int:
                         codes = [f["code"] for f in rep.get("findings") or []]
                         summary = rep.get("summary", "")[:90]
                     codes_str = ",".join(codes) if codes else "-"
-                    print(f"{item['captured_at']}  {verdict.upper():7}  {item['turn_id']}  [{codes_str}]  {summary}")
+                    app = str(item.get("app_name", "-"))[:11]
+                    print(f"{item['captured_at']}  {app:11}  {verdict.upper():7}  {item['turn_id']}  [{codes_str}]  {summary}")
             elif args.command == "explain":
                 from .judge import explain_finding
 

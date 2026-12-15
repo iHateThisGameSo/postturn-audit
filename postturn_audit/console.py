@@ -18,6 +18,7 @@ from .store import AuditStore
 
 
 FILTERS = ("all", "fail", "warn", "abstain", "pass")
+SOURCE_FILTERS = ("all", "Codex", "Antigravity")
 
 HELP_LINES = [
     "Navigation",
@@ -31,6 +32,7 @@ HELP_LINES = [
     "  v                       Toggle Passed / Verification Details",
     "  p                       Pause / Play background audit daemon",
     "  f                       Cycle verdict filter (all/fail/warn/abstain/pass)",
+    "  s                       Cycle source filter (all/Codex/Antigravity)",
     "  c                       Copy review text to clipboard",
     "  m                       Mark current turn as reviewed",
     "  r                       Force refresh history",
@@ -249,6 +251,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
         }
 
         filter_idx = 0
+        source_filter_idx = 0
         focus_pane = "left"
         selected = 0
         selected_finding = 0
@@ -309,8 +312,12 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                 if now - last_reload >= 1.5:
                     all_turns = store.list_turns(limit=100)
                     current_filter = FILTERS[filter_idx]
+                    current_source = SOURCE_FILTERS[source_filter_idx]
                     filtered = []
                     for t in all_turns:
+                        app_name = str(t.get("app_name") or "")
+                        if current_source != "all" and app_name.lower() != current_source.lower():
+                            continue
                         a = store.get_audit_for_turn(t["turn_id"])
                         v = a["verdict"] if a else "pending"
                         if current_filter == "all" or v == current_filter:
@@ -359,7 +366,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                         f"queue:{ctrl.get('queue_depth', 0)}   "
                         f"FAIL:{by_v.get('fail', 0)}  WARN:{by_v.get('warn', 0)}  "
                         f"ABSTAIN:{by_v.get('abstain', 0)}  PASS:{by_v.get('pass', 0)}   "
-                        f"filter:{FILTERS[filter_idx]} "
+                        f"verdict:{FILTERS[filter_idx]}  src:{SOURCE_FILTERS[source_filter_idx]} "
                     )
                     _safe_addnstr(stdscr, 0, 0, header, width - 1, state_attr | curses.A_BOLD)
 
@@ -396,8 +403,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                             verdict = (a["verdict"] if a else "pend").upper()[:7]
                             f_cnt = len((a["report"].get("findings") or [])) if a else 0
                             rev_tag = " ✓" if reviewed else ""
+                            app_raw = str(t.get("app_name") or "").lower()
+                            src_tag = "AGY" if "anti" in app_raw else ("CDX" if "codex" in app_raw else "APP")
                             ts = _short_time(str(t["captured_at"]))
-                            line1 = f" {verdict:7} {ts}  {f_cnt}f{rev_tag}"
+                            line1 = f" {verdict:7} {src_tag} {ts} {f_cnt}f{rev_tag}"
                             preview = t["snapshot"]["prompt"]["text"].replace("\n", " ")[: max(8, left_w - 4)]
                             line2 = f"   {preview}"
                             is_sel = row_i == selected
@@ -443,7 +452,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     _safe_addnstr(stdscr, height - 2, 1, status_msg, width - 2, curses.color_pair(4))
                     shortcuts = (
                         " [↑/↓] Move  [←/→] Pane  [Enter/e] Explain  [v] Passed  "
-                        "[p] Pause/Play  [f] Filter  [c] Copy  [?] Help  [q] Quit"
+                        "[p] Pause/Play  [f] Verdict  [s] Source  [?] Help  [q] Quit"
                     )
                     _safe_addnstr(stdscr, height - 1, 0, shortcuts, width - 1, curses.A_DIM)
                     if show_help:
@@ -477,6 +486,12 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                         live_note["text"] = "Tail PAUSED." if new_paused else "Tail RUNNING."
                 elif ch in (ord("f"), ord("F")):
                     filter_idx = (filter_idx + 1) % len(FILTERS)
+                    selected = 0
+                    selected_finding = 0
+                    detail_scroll = 0
+                    last_reload = 0.0
+                elif ch in (ord("s"), ord("S")):
+                    source_filter_idx = (source_filter_idx + 1) % len(SOURCE_FILTERS)
                     selected = 0
                     selected_finding = 0
                     detail_scroll = 0
