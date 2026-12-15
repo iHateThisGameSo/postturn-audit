@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from .capture import format_copy_for_chat, sanitize_terminal
-from .daemon import DaemonOptions, RolloutDaemon, daemon_status, read_control, set_paused
+from .daemon import DaemonOptions, RolloutDaemon, daemon_status, get_backend, read_control, set_paused, toggle_backend
 from .judge import JudgeConfig, JudgeError, explain_finding
 from .store import AuditStore
 
@@ -33,6 +33,7 @@ HELP_LINES = [
     "  p                       Pause / Play background audit daemon",
     "  f                       Cycle verdict filter (all/fail/warn/abstain/pass)",
     "  s                       Cycle source filter (all/Codex/Antigravity)",
+    "  b                       Toggle judge backend (LOCAL <-> API Responses)",
     "  c                       Copy review text to clipboard",
     "  m                       Mark current turn as reviewed",
     "  r                       Force refresh history",
@@ -360,9 +361,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     else:
                         state_str = "● RUNNING"
                         state_attr = curses.color_pair(3)
+                    backend_tag = get_backend(options.state_dir).upper()
                     by_v = stats.get("by_verdict") or {}
                     header = (
-                        f" POST-TURN AUDIT  {state_str}   "
+                        f" POST-TURN AUDIT  {state_str}  mode:{backend_tag}   "
                         f"queue:{ctrl.get('queue_depth', 0)}   "
                         f"FAIL:{by_v.get('fail', 0)}  WARN:{by_v.get('warn', 0)}  "
                         f"ABSTAIN:{by_v.get('abstain', 0)}  PASS:{by_v.get('pass', 0)}   "
@@ -452,7 +454,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     _safe_addnstr(stdscr, height - 2, 1, status_msg, width - 2, curses.color_pair(4))
                     shortcuts = (
                         " [↑/↓] Move  [←/→] Pane  [Enter/e] Explain  [v] Passed  "
-                        "[p] Pause/Play  [f] Verdict  [s] Source  [?] Help  [q] Quit"
+                        "[p] Pause  [b] Local/API  [f] Verdict  [s] Source  [?] Help  [q] Quit"
                     )
                     _safe_addnstr(stdscr, height - 1, 0, shortcuts, width - 1, curses.A_DIM)
                     if show_help:
@@ -496,6 +498,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     selected_finding = 0
                     detail_scroll = 0
                     last_reload = 0.0
+                elif ch in (ord("b"), ord("B")):
+                    updated = toggle_backend(options.state_dir)
+                    mode_now = str(updated.get("backend", "local")).upper()
+                    live_note["text"] = f"Judge backend switched to {mode_now}."
                 elif ch in (ord("v"), ord("V")):
                     show_passed = not show_passed
                 elif ch in (ord("r"), ord("R")):

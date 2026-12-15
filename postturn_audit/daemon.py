@@ -37,6 +37,8 @@ def read_control(state_dir: Path | None = None) -> dict[str, Any]:
     default = {
         "paused": False,
         "stop_requested": False,
+        "backend": "local",
+        "api_model": "gpt-6.2-sol",
         "pid": None,
         "started_at": None,
         "last_heartbeat": None,
@@ -73,6 +75,23 @@ def set_paused(paused: bool, state_dir: Path | None = None) -> dict[str, Any]:
     return write_control({"paused": bool(paused)}, state_dir)
 
 
+def get_backend(state_dir: Path | None = None) -> str:
+    val = str(read_control(state_dir).get("backend", "local")).lower()
+    return "api" if val == "api" else "local"
+
+
+def set_backend(backend: str, state_dir: Path | None = None) -> dict[str, Any]:
+    norm = str(backend).strip().lower()
+    if norm not in ("local", "api"):
+        raise ValueError(f"backend must be 'local' or 'api', got {backend!r}")
+    return write_control({"backend": norm}, state_dir)
+
+
+def toggle_backend(state_dir: Path | None = None) -> dict[str, Any]:
+    nxt = "api" if get_backend(state_dir) == "local" else "local"
+    return set_backend(nxt, state_dir)
+
+
 def request_stop(state_dir: Path | None = None) -> dict[str, Any]:
     return write_control({"stop_requested": True}, state_dir)
 
@@ -95,6 +114,8 @@ def daemon_status(state_dir: Path | None = None) -> dict[str, Any]:
         "state": state,
         "alive": alive,
         "paused": bool(ctrl.get("paused")),
+        "backend": get_backend(state_dir),
+        "api_model": ctrl.get("api_model", "gpt-6.2-sol"),
         "pid": ctrl.get("pid"),
         "started_at": ctrl.get("started_at"),
         "last_heartbeat": ctrl.get("last_heartbeat"),
@@ -237,7 +258,22 @@ class RolloutDaemon:
                 try:
                     snap = extracted.to_snapshot()
                     self._emit("auditing", {"turn_id": snap["turn_id"], "prompt": extracted.prompt[:80]})
-                    final_turn, report = self.audit_fn(snap, self.judge_config)
+                    active_backend = get_backend(self.state_dir)
+                    if active_backend == "api" and self.audit_fn is audit_turn:
+                        from .openai_backend import DEFAULT_OPENAI_MODEL, call_openai_responses
+
+                        api_model = str(read_control(self.state_dir).get("api_model") or DEFAULT_OPENAI_MODEL)
+                        api_cfg = JudgeConfig(
+                            api_url=self.judge_config.api_url,
+                            model=api_model,
+                            timeout_seconds=self.judge_config.timeout_seconds,
+                            context=self.judge_config.context,
+                            temperature=self.judge_config.temperature,
+                            seed=self.judge_config.seed,
+                        )
+                        final_turn, report = audit_turn(snap, api_cfg, chat_fn=call_openai_responses)
+                    else:
+                        final_turn, report = self.audit_fn(snap, self.judge_config)
                     store.append_turn(final_turn)
                     store.append_audit(report)
                     seen.add(extracted.turn_key)

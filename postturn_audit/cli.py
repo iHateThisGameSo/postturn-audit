@@ -129,6 +129,15 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("stop", help="request clean shutdown of the rollout tailer daemon")
     sub.add_parser("daemon-status", help="show rollout tailer daemon status, queue, and counters")
 
+    backend_parser = sub.add_parser("backend", help="show or switch judge backend (local | api | toggle)")
+    backend_parser.add_argument("mode", nargs="?", choices=["local", "api", "toggle"], help="target backend mode")
+
+    eval_api_parser = sub.add_parser("eval-openai-check", help="dry-run cost/budget check for OpenAI Responses eval (zero paid calls)")
+    eval_api_parser.add_argument("--cases", default="calibration/cases.jsonl")
+    eval_api_parser.add_argument("--model", default="gpt-6.2-sol")
+    eval_api_parser.add_argument("--modo", choices=["standard", "batch"], default="batch")
+    eval_api_parser.add_argument("--limit", type=int, default=0)
+
     hist_parser = sub.add_parser("history", help="show filterable audit history with findings summary")
     hist_parser.add_argument("--verdict", choices=["fail", "warn", "abstain", "pass"])
     hist_parser.add_argument("--source", help="filter by app source (e.g. Codex, Antigravity)")
@@ -532,6 +541,32 @@ def main(argv: list[str] | None = None) -> int:
                 from .daemon import daemon_status
 
                 print(json.dumps(daemon_status(), ensure_ascii=False, indent=2))
+            elif args.command == "backend":
+                from .daemon import get_backend, set_backend, toggle_backend
+
+                if args.mode is None:
+                    print(json.dumps({"backend": get_backend()}, ensure_ascii=False))
+                elif args.mode == "toggle":
+                    res = toggle_backend()
+                    print(json.dumps({"backend": res["backend"], "api_model": res.get("api_model")}, ensure_ascii=False))
+                else:
+                    res = set_backend(args.mode)
+                    print(json.dumps({"backend": res["backend"], "api_model": res.get("api_model")}, ensure_ascii=False))
+            elif args.command == "eval-openai-check":
+                from .openai_backend import check_openai_budget
+
+                cases_path = Path(args.cases).expanduser()
+                lines = [ln for ln in cases_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                if args.limit and args.limit > 0:
+                    lines = lines[: args.limit]
+                total_text = "\n".join(lines)
+                res = check_openai_budget(
+                    [{"role": "user", "content": total_text}],
+                    model=args.model,
+                    max_tokens=len(lines) * 600,
+                    mode=args.modo,
+                )
+                print(json.dumps({"cases": len(lines), "model": args.model, "mode": args.modo, "guard": res}, ensure_ascii=False, indent=2))
             elif args.command == "history":
                 for item in store.list_turns(args.limit):
                     if args.source and str(item.get("app_name", "")).lower() != str(args.source).lower():
