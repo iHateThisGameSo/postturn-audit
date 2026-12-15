@@ -582,7 +582,11 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     live_note["text"] = "Refreshed."
                 elif ch in (ord("j"), curses.KEY_DOWN):
                     if focus_pane == "right":
-                        detail_scroll += 3
+                        f_count = len(active_audit["report"].get("findings") or []) if active_audit else 0
+                        if f_count and selected_finding < f_count - 1:
+                            selected_finding += 1
+                        else:
+                            detail_scroll += 3
                     elif active_tab == 1 and triage_data["items"]:
                         triage_idx = min(len(triage_data["items"]) - 1, triage_idx + 1)
                         selected_finding = 0
@@ -593,7 +597,12 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                         detail_scroll = 0
                 elif ch in (ord("k"), curses.KEY_UP):
                     if focus_pane == "right":
-                        detail_scroll = max(0, detail_scroll - 3)
+                        if detail_scroll > 0 and selected_finding == 0:
+                            detail_scroll = max(0, detail_scroll - 3)
+                        elif selected_finding > 0:
+                            selected_finding -= 1
+                        else:
+                            detail_scroll = max(0, detail_scroll - 3)
                     elif active_tab == 1 and triage_data["items"]:
                         triage_idx = max(0, triage_idx - 1)
                         selected_finding = 0
