@@ -2,13 +2,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from postturn_audit.console import _flatten_tree
 from postturn_audit.judge import build_turn_snapshot
 from postturn_audit.store import AuditStore, _canonical, new_audit_id, sha256_text, utc_now
 from postturn_audit.trajectory import (
     alignment_score,
+    build_provider_tree,
     compute_global_stats,
     conversation_trajectories,
     render_trajectory_chart,
+    triage_24h_items,
 )
 
 
@@ -96,6 +99,18 @@ class TrajectoryTests(unittest.TestCase):
                 self.assertIn("RESOLVED", chart)
                 self.assertIn("T0", chart)
                 self.assertIn("T1", chart)
+
+                # Verify 24h triage and Provider->Session->Turn tree flattening
+                triage = triage_24h_items(store, hours=24, include_clean=False)
+                self.assertEqual(triage["total_24h"], 2)
+                self.assertEqual(len(triage["items"]), 1)  # only FAIL item, PASS excluded
+                self.assertEqual(triage["items"][0]["verdict"], "fail")
+
+                tree = build_provider_tree(store)
+                self.assertEqual(len(tree), 1)
+                self.assertEqual(tree[0]["provider"], "Codex")
+                flat = _flatten_tree(tree, {"Codex"}, {"conv-1"})
+                self.assertEqual([n["kind"] for n in flat], ["provider", "session", "turn", "turn"])
 
 
 if __name__ == "__main__":

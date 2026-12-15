@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from .store import AuditStore
@@ -218,3 +219,101 @@ def render_trajectory_chart(traj: Mapping[str, Any], *, half_width: int = 10) ->
         verdict = str(pt["verdict"]).upper()[:4]
         lines.append(f"  T{i:<2}  {bar}  {pt['score']:+5.1f}  {verdict:4}  {pt['prompt_preview'][:36]}")
     return lines
+
+
+def _parse_iso(ts: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def triage_24h_items(
+    store: AuditStore,
+    *,
+    hours: int = 24,
+    include_clean: bool = False,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Return active turns from the last N hours, prioritizing FAIL and WARN items."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    all_turns = store.list_turns(limit=limit)
+
+    session_names: dict[str, str] = {}
+    for t in reversed(all_turns):
+        cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
+        if cid not in session_names:
+            txt = str((t["snapshot"].get("prompt") or {}).get("text", "")).replace("\n", " ").strip()
+            session_names[cid] = txt[:28] if txt else cid[:14]
+
+    recent_items: list[dict[str, Any]] = []
+    counts = Counter()
+    scores: list[float] = []
+
+    for t in all_turns:
+        dt = _parse_iso(str(t.get("captured_at") or ""))
+        if dt is not None and dt < cutoff:
+            continue
+        audit = store.get_audit_for_turn(t["turn_id"])
+        if not audit:
+            continue
+        rep = audit["report"]
+        verdict = str(rep["verdict"]).lower()
+        score = alignment_score(rep)
+        counts[verdict] += 1
+        scores.append(score)
+        if not include_clean and verdict not in ("fail", "warn"):
+            continue
+        cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
+        recent_items.append(
+            {
+                "turn": t,
+                "audit": audit,
+                "verdict": verdict,
+                "score": score,
+                "app_name": str(t.get("app_name") or "Unknown"),
+                "session_name": session_names.get(cid, cid[:14]),
+                "reviewed": store.is_turn_reviewed(t["turn_id"]),
+                "captured_at": str(t["captured_at"]),
+            }
+        )
+
+    sev_rank = {"fail": 0, "warn": 1, "abstain": 2, "pass": 3}
+    recent_items.sort(key=lambda it: (sev_rank.get(it["verdict"], 9), it["score"], it["captured_at"]))
+    return {
+        "hours": hours,
+        "total_24h": sum(counts.values()),
+        "counts": dict(counts),
+        "mean_score_24h": round(sum(scores) / len(scores), 2) if scores else 0.0,
+        "items": recent_items,
+    }
+
+
+def build_provider_tree(store: AuditStore, *, limit: int = 200) -> list[dict[str, Any]]:
+    """Build a Provider -> Session -> Turn hierarchy with per-level stats."""
+    trajs = conversation_trajectories(store, limit=limit)
+    by_provider: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for tr in trajs:
+        by_provider[str(tr["app_name"])].append(tr)
+
+    tree: list[dict[str, Any]] = []
+    for app_name in sorted(by_provider.keys()):
+        sessions = by_provider[app_name]
+        all_scores = [pt["score"] for tr in sessions for pt in tr["points"]]
+        fail_cnt = sum(1 for tr in sessions for pt in tr["points"] if pt["verdict"] == "fail")
+        warn_cnt = sum(1 for tr in sessions for pt in tr["points"] if pt["verdict"] == "warn")
+        tree.append(
+            {
+                "provider": app_name,
+                "sessions_count": len(sessions),
+                "turns_count": len(all_scores),
+                "mean_score": round(sum(all_scores) / len(all_scores), 2) if all_scores else 0.0,
+                "fail_count": fail_cnt,
+                "warn_count": warn_cnt,
+                "sessions": sessions,
+            }
+        )
+    return tree
