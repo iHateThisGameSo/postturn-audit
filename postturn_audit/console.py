@@ -81,6 +81,13 @@ def _src_tag(app_name: str) -> str:
     return "APP"
 
 
+def _judge_tag(model: str) -> str:
+    low = (model or "").lower()
+    if low.startswith(("gpt-", "o1", "o3", "o4")):
+        return "API"
+    return "LOC"
+
+
 def _build_detail_lines(
     turn: dict[str, Any],
     audit: dict[str, Any] | None,
@@ -185,6 +192,8 @@ def _flatten_tree(
     tree: list[dict[str, Any]],
     expanded_providers: set[str],
     expanded_sessions: set[str],
+    *,
+    hide_abstain: bool = True,
 ) -> list[dict[str, Any]]:
     """Flatten Provider -> Session -> Turn hierarchy into navigable visible rows."""
     rows: list[dict[str, Any]] = []
@@ -201,6 +210,8 @@ def _flatten_tree(
             if not s_open:
                 continue
             for turn_num, pt in enumerate(snode["points"]):
+                if hide_abstain and pt.get("verdict") == "abstain":
+                    continue
                 rows.append({"kind": "turn", "id": pt["turn_id"], "turn_num": turn_num, "data": pt, "session": snode})
     return rows
 
@@ -291,11 +302,13 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
         selected_finding = 0
         detail_scroll = 0
         show_passed = False
+        hide_abstain = True
         show_help = False
         last_reload = 0.0
 
         triage_data: dict[str, Any] = {"total_24h": 0, "counts": {}, "mean_score_24h": 0.0, "items": []}
         provider_tree: list[dict[str, Any]] = []
+        fb_map: dict[str, str] = {}
         expanded_providers: set[str] = {"Codex", "Antigravity", "GrokBot"}
         expanded_sessions: set[str] = set()
         tree_rows: list[dict[str, Any]] = []
@@ -351,9 +364,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                 if now - last_reload >= 1.5:
                     triage_data = triage_24h_items(store, hours=24, include_clean=False)
                     provider_tree = build_provider_tree(store)
+                    fb_map = store.feedback_map()
                     for p in provider_tree:
                         expanded_providers.add(p["provider"])
-                    tree_rows = _flatten_tree(provider_tree, expanded_providers, expanded_sessions)
+                    tree_rows = _flatten_tree(provider_tree, expanded_providers, expanded_sessions, hide_abstain=hide_abstain)
                     if triage_data["items"]:
                         triage_idx = max(0, min(triage_idx, len(triage_data["items"]) - 1))
                     else:
@@ -448,7 +462,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                 y = body_top + s_i * 2
                                 v = it["verdict"].upper()[:4]
                                 rev = " ✓" if it["reviewed"] else ""
-                                l1 = f" {v:4} {_src_tag(it['app_name'])} {it['score']:+5.1f}  {_short_time(it['captured_at'])}{rev}"
+                                jtag = _judge_tag(it.get("judge_model", ""))
+                                fb = fb_map.get(str(it["audit"]["audit_id"]), "")
+                                fb_tag = f" [{fb.upper()}]" if fb else ""
+                                l1 = f" {v:4} {_src_tag(it['app_name'])}/{jtag} {it['score']:+5.1f} {_short_time(it['captured_at'])}{rev}{fb_tag}"
                                 l2 = f"   [{it['session_name']}]"
                                 is_sel = idx == triage_idx
                                 attr1 = curses.A_REVERSE if is_sel else 0
@@ -542,7 +559,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     _safe_addnstr(stdscr, height - 2, 1, status_msg, width - 2, curses.color_pair(4))
                     shortcuts = (
                         " [1/2/Tab] Views  [↑/↓] Move  [←/→] Tree/Pane  [e] Explain  "
-                        "[v] Passed  [p] Pause  [b] Local/API  [?] Help  [q] Quit"
+                        "[f/t] FP/TP  [a] Abstain  [v] Passed  [p] Pause  [b] Local/API  [?] Help  [q] Quit"
                     )
                     _safe_addnstr(stdscr, height - 1, 0, shortcuts, width - 1, curses.A_DIM)
                     if show_help:
@@ -692,6 +709,23 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     )
                     last_reload = 0.0
                     live_note["text"] = f"Marked reviewed: {active_audit['report']['audit_id']}"
+                elif ch in (ord("a"), ord("A")):
+                    hide_abstain = not hide_abstain
+                    tree_rows = _flatten_tree(provider_tree, expanded_providers, expanded_sessions, hide_abstain=hide_abstain)
+                    tree_idx = max(0, min(tree_idx, max(0, len(tree_rows) - 1)))
+                    live_note["text"] = "Abstain turns hidden." if hide_abstain else "Abstain turns visible."
+                elif ch in (ord("f"), ord("F")) and active_audit:
+                    aid = str(active_audit["report"]["audit_id"])
+                    new_lbl = "clear" if fb_map.get(aid) == "fp" else "fp"
+                    store.record_feedback(aid, new_lbl)
+                    last_reload = 0.0
+                    live_note["text"] = f"Marked {aid} as FALSE POSITIVE [FP]" if new_lbl == "fp" else f"Cleared feedback on {aid}"
+                elif ch in (ord("t"), ord("T")) and active_audit:
+                    aid = str(active_audit["report"]["audit_id"])
+                    new_lbl = "clear" if fb_map.get(aid) == "tp" else "tp"
+                    store.record_feedback(aid, new_lbl)
+                    last_reload = 0.0
+                    live_note["text"] = f"Marked {aid} as TRUE POSITIVE [TP]" if new_lbl == "tp" else f"Cleared feedback on {aid}"
         return 0
 
     try:

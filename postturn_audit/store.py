@@ -124,6 +124,14 @@ class AuditStore:
                 payload_json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS feedback_events (
+                feedback_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                audit_id TEXT NOT NULL REFERENCES audits(audit_id),
+                label TEXT NOT NULL CHECK(label IN ('fp', 'tp', 'clear')),
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
             CREATE TRIGGER IF NOT EXISTS turns_no_update
             BEFORE UPDATE ON turns
             BEGIN SELECT RAISE(ABORT, 'turns is append-only'); END;
@@ -330,6 +338,31 @@ class AuditStore:
             "events": event_count,
             "by_verdict": by_verdict,
         }
+
+    def record_feedback(self, audit_id: str, label: str, note: str = "") -> int:
+        if label not in ("fp", "tp", "clear"):
+            raise StoreError(f"invalid feedback label: {label!r}")
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO feedback_events (audit_id, label, note, created_at) VALUES (?, ?, ?, ?)",
+                (audit_id, label, note, utc_now()),
+            )
+            return int(cur.lastrowid or 0)
+
+    def feedback_map(self) -> dict[str, str]:
+        rows = self.conn.execute(
+            """
+            SELECT f.audit_id, f.label
+            FROM feedback_events f
+            JOIN (
+                SELECT audit_id, MAX(feedback_id) AS max_id
+                FROM feedback_events
+                GROUP BY audit_id
+            ) latest ON latest.audit_id = f.audit_id AND latest.max_id = f.feedback_id
+            WHERE f.label != 'clear'
+            """
+        ).fetchall()
+        return {str(r["audit_id"]): str(r["label"]) for r in rows}
 
     def close(self) -> None:
         self.conn.close()

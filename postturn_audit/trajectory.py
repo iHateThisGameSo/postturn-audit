@@ -266,7 +266,8 @@ def triage_24h_items(
         verdict = str(rep["verdict"]).lower()
         score = alignment_score(rep)
         counts[verdict] += 1
-        scores.append(score)
+        if verdict != "abstain":
+            scores.append(score)
         if not include_clean and verdict not in ("fail", "warn"):
             continue
         cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
@@ -278,6 +279,7 @@ def triage_24h_items(
                 "score": score,
                 "app_name": str(t.get("app_name") or "Unknown"),
                 "session_name": session_names.get(cid, cid[:14]),
+                "judge_model": str(rep.get("model") or ""),
                 "reviewed": store.is_turn_reviewed(t["turn_id"]),
                 "captured_at": str(t["captured_at"]),
             }
@@ -301,17 +303,21 @@ def build_provider_tree(store: AuditStore, *, limit: int = 200) -> list[dict[str
     for tr in trajs:
         by_provider[str(tr["app_name"])].append(tr)
 
+    trend_rank = {"degrading": 0, "stable": 1, "improving": 2}
     tree: list[dict[str, Any]] = []
     for app_name in sorted(by_provider.keys()):
-        sessions = by_provider[app_name]
-        all_scores = [pt["score"] for tr in sessions for pt in tr["points"]]
+        sessions = sorted(
+            by_provider[app_name],
+            key=lambda tr: (trend_rank.get(str(tr.get("trend", "stable")), 1), float(tr.get("mean_score", 0.0))),
+        )
+        all_scores = [pt["score"] for tr in sessions for pt in tr["points"] if pt["verdict"] != "abstain"]
         fail_cnt = sum(1 for tr in sessions for pt in tr["points"] if pt["verdict"] == "fail")
         warn_cnt = sum(1 for tr in sessions for pt in tr["points"] if pt["verdict"] == "warn")
         tree.append(
             {
                 "provider": app_name,
                 "sessions_count": len(sessions),
-                "turns_count": len(all_scores),
+                "turns_count": sum(len(tr["points"]) for tr in sessions),
                 "mean_score": round(sum(all_scores) / len(all_scores), 2) if all_scores else 0.0,
                 "fail_count": fail_cnt,
                 "warn_count": warn_cnt,
