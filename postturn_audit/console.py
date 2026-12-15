@@ -78,13 +78,24 @@ def _short_time(iso_ts: str) -> str:
 
 def _src_tag(app_name: str) -> str:
     low = app_name.lower()
-    if "anti" in low:
-        return "AGY"
+    if "anti" in low or "agy" in low or "gemini" in low:
+        return "GEM"
     if "grok" in low:
         return "GRK"
-    if "codex" in low:
-        return "CDX"
+    if "codex" in low or "chatgpt" in low:
+        return "GPT"
     return "APP"
+
+
+def _conf_tag(conf: str) -> str:
+    low = (conf or "").lower()
+    if low == "high":
+        return "hi"
+    if low == "medium":
+        return "md"
+    if low == "low":
+        return "lo"
+    return "?"
 
 
 def _judge_tag(model: str) -> str:
@@ -321,8 +332,9 @@ def _draw_dashboard(
         if ry >= body_bottom:
             break
         tr_arrow = {"improving": "↗", "degrading": "↘", "stable": "→"}.get(str(s.get("trend", "stable")), "→")
+        ctag = _conf_tag(str(s.get("last_confidence", "")))
         ts = _short_time(str(s.get("last_captured_at") or ""))
-        line = f"[{s['last_score']:+4.1f}{tr_arrow}] {_src_tag(s['app_name'])} {s['session_name'][:right_w - 24]} ({ts})"
+        line = f"[{s['last_score']:+4.1f}{tr_arrow} {ctag}] {_src_tag(s['app_name'])} {s['session_name'][:right_w - 28]} ({ts})"
         st_attr = style_map["fail"] if s["last_score"] < 0 else style_map["warn"]
         _safe_addnstr(stdscr, ry, right_x, line, right_w, st_attr)
         ry += 1
@@ -422,7 +434,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
         provider_tree: list[dict[str, Any]] = []
         dash_data: dict[str, Any] = {}
         fb_map: dict[str, str] = {}
-        expanded_providers: set[str] = {"Codex", "Antigravity", "GrokBot"}
+        expanded_providers: set[str] = {"ChatGPT", "Gemini", "Grok Bots"}
         expanded_sessions: set[str] = set()
         tree_rows: list[dict[str, Any]] = []
 
@@ -626,9 +638,10 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                 fb = fb_map.get(str(it["audit"]["audit_id"]), "")
                                 fb_tag = f" [{fb.upper()}]" if fb else ""
                                 tr_arrow = {"improving": "↗", "degrading": "↘", "stable": "→"}.get(str(it.get("trend", "stable")), "→")
+                                ctag = _conf_tag(str(it.get("confidence", "")))
                                 cnt_tag = f"{it.get('fail_count', 0)}F/{it.get('warn_count', 0)}W"
                                 tags_str = " ".join(f"#{tg}" for tg in (it.get("top_tags") or [])[:2])
-                                l1 = f" {v:4} {_src_tag(it['app_name'])}/{jtag} {it['score']:+4.1f}{tr_arrow} {_short_time(it['captured_at'])} {cnt_tag}{rev}{fb_tag}"
+                                l1 = f" {v:4} {_src_tag(it['app_name'])}/{jtag} {it['score']:+4.1f}{tr_arrow} {ctag} {_short_time(it['captured_at'])} {cnt_tag}{rev}{fb_tag}"
                                 l2 = f"   [{it['session_name'][:22]}] {tags_str}".rstrip()
                                 is_sel = idx == triage_idx
                                 attr1 = curses.A_REVERSE if is_sel else 0
@@ -655,13 +668,15 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                     s = node["data"]
                                     arrow = "▾" if node["open"] else "▸"
                                     tr_arrow = {"improving": "↗", "degrading": "↘", "stable": "→"}.get(str(s.get("trend", "stable")), "→")
+                                    ctag = _conf_tag(str(s.get("last_confidence", "")))
                                     ts_short = _short_time(str(s.get("last_captured_at") or ""))
-                                    txt = f"  {arrow} [{s['last_score']:+4.1f}{tr_arrow}] {s['session_name'][:20]} ({s['turn_count']}t {ts_short})"
+                                    txt = f"  {arrow} [{s['last_score']:+4.1f}{tr_arrow} {ctag}] {s['session_name'][:18]} ({s['turn_count']}t {ts_short})"
                                     attr |= curses.color_pair(1 if s["min_score"] < -4 else (2 if s["min_score"] < 0 else 3))
                                 else:
                                     pt = node["data"]
                                     v = pt["verdict"].upper()[:4]
-                                    txt = f"      T{node['turn_num']:<2} {pt['score']:+5.1f} {v:4} {pt['prompt_preview'][:22]}"
+                                    ctag = _conf_tag(str(pt.get("confidence", "")))
+                                    txt = f"      T{node['turn_num']:<2} {pt['score']:+5.1f} {ctag} {v:4} {pt['prompt_preview'][:18]}"
                                     if v == "FAIL":
                                         attr |= curses.color_pair(1)
                                     elif v == "WARN":

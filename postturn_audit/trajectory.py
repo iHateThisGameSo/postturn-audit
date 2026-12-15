@@ -46,6 +46,18 @@ _FRIENDLY_CODES = {
 }
 
 
+def display_provider(app_name: str) -> str:
+    """Map internal capture app names to user-facing provider labels."""
+    low = (app_name or "").lower()
+    if "anti" in low or "agy" in low or "gemini" in low:
+        return "Gemini"
+    if "codex" in low or "chatgpt" in low or "openai" in low:
+        return "ChatGPT"
+    if "grok" in low:
+        return "Grok Bots"
+    return app_name or "Unknown"
+
+
 def _friendly_hotspot_label(criterion: str, code: str) -> str:
     nice = _FRIENDLY_CODES.get(code, code.replace("_", " ").title())
     return f"{criterion} {nice}" if criterion and criterion != "?" else nice
@@ -156,6 +168,7 @@ def conversation_trajectories(
                 "captured_at": str(turn["captured_at"]),
                 "app_name": app_name,
                 "verdict": str(rep["verdict"]),
+                "confidence": str(rep.get("confidence") or "medium").lower(),
                 "score": alignment_score(rep),
                 "findings_count": len(rep.get("findings") or []),
                 "codes": [str(f.get("code", "")) for f in (rep.get("findings") or [])],
@@ -180,14 +193,18 @@ def conversation_trajectories(
         resolved = had_negative and last_s >= 5.0
         initiated = first_s >= 0 and last_s < 0
         session_name = _meaningful_session_name([p["prompt_preview"] for p in points], conv_id, max_len=32)
+        scored_confs = [p["confidence"] for p in points if p["verdict"] != "abstain"]
+        last_conf = scored_confs[-1] if scored_confs else "insufficient"
         trajectories.append(
             {
                 "conversation_id": conv_id,
                 "session_name": session_name,
                 "app_name": points[-1]["app_name"],
+                "provider_label": display_provider(points[-1]["app_name"]),
                 "turn_count": len(points),
                 "first_score": first_s,
                 "last_score": last_s,
+                "last_confidence": last_conf,
                 "min_score": min(scores),
                 "max_score": max(scores),
                 "mean_score": round(sum(scores) / len(scores), 2),
@@ -388,6 +405,7 @@ def triage_24h_items(
                 "turn": focus["turn"],
                 "audit": focus["audit"],
                 "verdict": worst_verdict,
+                "confidence": str(focus["audit"]["report"].get("confidence") or "medium").lower(),
                 "score": last_s,
                 "delta": delta,
                 "trend": trend,
@@ -418,7 +436,7 @@ def build_provider_tree(store: AuditStore, *, limit: int = 200) -> list[dict[str
     trajs = conversation_trajectories(store, limit=limit)
     by_provider: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for tr in trajs:
-        by_provider[str(tr["app_name"])].append(tr)
+        by_provider[display_provider(str(tr["app_name"]))].append(tr)
 
     tree: list[dict[str, Any]] = []
     for app_name in sorted(by_provider.keys()):
@@ -473,7 +491,7 @@ def compute_dashboard_metrics(
         aid = str(audit["audit_id"])
         verdict = str(rep["verdict"]).lower()
         score = alignment_score(rep)
-        app = str(t.get("app_name") or "Unknown")
+        app = display_provider(str(t.get("app_name") or "Unknown"))
         model = str(rep.get("model") or "").lower()
         jbucket = "API" if model.startswith(("gpt-", "o1", "o3", "o4")) else "LOCAL"
 

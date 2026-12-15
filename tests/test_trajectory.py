@@ -108,8 +108,8 @@ class TrajectoryTests(unittest.TestCase):
 
                 tree = build_provider_tree(store)
                 self.assertEqual(len(tree), 1)
-                self.assertEqual(tree[0]["provider"], "Codex")
-                flat = _flatten_tree(tree, {"Codex"}, {"conv-1"})
+                self.assertEqual(tree[0]["provider"], "ChatGPT")
+                flat = _flatten_tree(tree, {"ChatGPT"}, {"conv-1"})
                 self.assertEqual([n["kind"] for n in flat], ["provider", "session", "turn", "turn"])
 
 
