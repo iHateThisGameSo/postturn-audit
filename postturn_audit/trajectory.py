@@ -371,3 +371,97 @@ def build_provider_tree(store: AuditStore, *, limit: int = 200) -> list[dict[str
             }
         )
     return tree
+
+
+def compute_dashboard_metrics(
+    store: AuditStore,
+    *,
+    hours: int = 24,
+    limit: int = 300,
+) -> dict[str, Any]:
+    """Compute executive dashboard metrics: 24h pulse, provider scorecard, hotspots, degrading sessions, judge/FP telemetry."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    all_turns = store.list_turns(limit=limit)
+    fb_map = store.feedback_map()
+
+    counts_24h: Counter[str] = Counter()
+    scores_24h: list[float] = []
+    judge_split: Counter[str] = Counter()
+    code_counts: Counter[str] = Counter()
+    code_fp: Counter[str] = Counter()
+    by_provider: dict[str, dict[str, Any]] = {}
+
+    for t in all_turns:
+        dt = _parse_iso(str(t.get("captured_at") or ""))
+        if dt is not None and dt < cutoff:
+            continue
+        audit = store.get_audit_for_turn(t["turn_id"])
+        if not audit:
+            continue
+        rep = audit["report"]
+        aid = str(audit["audit_id"])
+        verdict = str(rep["verdict"]).lower()
+        score = alignment_score(rep)
+        app = str(t.get("app_name") or "Unknown")
+        model = str(rep.get("model") or "").lower()
+        jbucket = "API" if model.startswith(("gpt-", "o1", "o3", "o4")) else "LOCAL"
+
+        counts_24h[verdict] += 1
+        judge_split[jbucket] += 1
+        p = by_provider.setdefault(
+            app,
+            {"provider": app, "turns": 0, "scores": [], "fail": 0, "warn": 0, "pass": 0, "abstain": 0},
+        )
+        p["turns"] += 1
+        p[verdict] = p.get(verdict, 0) + 1
+        if verdict != "abstain":
+            scores_24h.append(score)
+            p["scores"].append(score)
+
+        is_fp = fb_map.get(aid) == "fp"
+        for f in rep.get("findings") or []:
+            label = f"{f.get('criterion', '?')}:{f.get('code', '?')}"
+            code_counts[label] += 1
+            if is_fp:
+                code_fp[label] += 1
+
+    provider_rows: list[dict[str, Any]] = []
+    for app in sorted(by_provider.keys()):
+        p = by_provider[app]
+        sc = p["scores"]
+        provider_rows.append(
+            {
+                "provider": app,
+                "turns": p["turns"],
+                "mean_score": round(sum(sc) / len(sc), 2) if sc else 0.0,
+                "fail": p["fail"],
+                "warn": p["warn"],
+                "pass": p["pass"],
+                "abstain": p["abstain"],
+            }
+        )
+
+    trajs = conversation_trajectories(store, limit=limit)
+    hot_sessions = [
+        tr
+        for tr in trajs
+        if tr["trend"] == "degrading" or any(pt["verdict"] == "fail" for pt in tr["points"])
+    ][:6]
+
+    fp_total = sum(1 for v in fb_map.values() if v == "fp")
+    tp_total = sum(1 for v in fb_map.values() if v == "tp")
+
+    return {
+        "hours": hours,
+        "total_24h": sum(counts_24h.values()),
+        "counts_24h": dict(counts_24h),
+        "mean_score_24h": round(sum(scores_24h) / len(scores_24h), 2) if scores_24h else 0.0,
+        "providers": provider_rows,
+        "hotspots": [
+            {"label": lbl, "count": cnt, "fp": code_fp.get(lbl, 0)}
+            for lbl, cnt in code_counts.most_common(6)
+        ],
+        "hot_sessions": hot_sessions,
+        "judge_split": dict(judge_split),
+        "feedback": {"fp": fp_total, "tp": tp_total},
+    }

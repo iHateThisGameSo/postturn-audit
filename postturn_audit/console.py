@@ -15,7 +15,13 @@ from .capture import format_copy_for_chat, sanitize_terminal
 from .daemon import DaemonOptions, RolloutDaemon, daemon_status, get_backend, read_control, set_paused, toggle_backend
 from .judge import JudgeConfig, JudgeError, explain_finding
 from .store import AuditStore
-from .trajectory import build_provider_tree, render_trajectory_chart, triage_24h_items
+from .trajectory import (
+    _bar_for_score,
+    build_provider_tree,
+    compute_dashboard_metrics,
+    render_trajectory_chart,
+    triage_24h_items,
+)
 
 
 HELP_LINES = [
@@ -216,6 +222,112 @@ def _flatten_tree(
     return rows
 
 
+def _draw_dashboard(
+    stdscr: Any,
+    dash: dict[str, Any],
+    ctrl: dict[str, Any],
+    height: int,
+    width: int,
+    style_map: dict[str, int],
+) -> None:
+    """Render the full-width 2-column executive Dashboard tab."""
+    body_top = 3
+    body_bottom = height - 3
+    mid = width // 2
+    left_w = mid - 2
+    right_x = mid + 2
+    right_w = width - right_x - 1
+
+    _safe_addnstr(stdscr, 2, 0, "─" * mid + "┬" + "─" * (width - mid - 2), width - 1, curses.A_DIM)
+    for y in range(body_top, body_bottom):
+        _safe_addnstr(stdscr, y, mid, "│", 1, curses.A_DIM)
+
+    # LEFT COLUMN: 24h Pulse + Provider Scorecard
+    y = body_top
+    c24 = dash.get("counts_24h") or {}
+    mean = float(dash.get("mean_score_24h", 0.0))
+    pulse_style = style_map["pass"] if mean >= 4.0 else (style_map["warn"] if mean >= 0.0 else style_map["fail"])
+
+    _safe_addnstr(stdscr, y, 2, "24H ALIGNMENT PULSE", left_w, style_map["info"])
+    y += 1
+    bar = _bar_for_score(mean, half_width=12)
+    _safe_addnstr(stdscr, y, 2, f"-10 {bar} +10   {mean:+5.1f}", left_w, pulse_style)
+    y += 1
+    _safe_addnstr(
+        stdscr,
+        y,
+        2,
+        f"Turns: {dash.get('total_24h', 0)}   FAIL: {c24.get('fail', 0)}   WARN: {c24.get('warn', 0)}   "
+        f"PASS: {c24.get('pass', 0)}   ABST: {c24.get('abstain', 0)}",
+        left_w,
+        style_map["bold"],
+    )
+    y += 1
+    js = dash.get("judge_split") or {}
+    fb = dash.get("feedback") or {}
+    fp_n, tp_n = int(fb.get("fp", 0)), int(fb.get("tp", 0))
+    prec_str = f"{round(100 * tp_n / (tp_n + fp_n))}% prec" if (tp_n + fp_n) else "no labels yet"
+    _safe_addnstr(
+        stdscr,
+        y,
+        2,
+        f"Judges: LOCAL={js.get('LOCAL', 0)}  API={js.get('API', 0)}   Feedback: {tp_n} TP / {fp_n} FP ({prec_str})",
+        left_w,
+        style_map["dim"],
+    )
+    y += 2
+
+    if y < body_bottom:
+        _safe_addnstr(stdscr, y, 2, "PROVIDER SCORECARD (24h)", left_w, style_map["info"])
+        y += 1
+    providers = dash.get("providers") or []
+    if not providers and y < body_bottom:
+        _safe_addnstr(stdscr, y, 2, "No provider activity in the last 24h.", left_w, style_map["dim"])
+    for p in providers:
+        if y >= body_bottom:
+            break
+        pbar = _bar_for_score(float(p["mean_score"]), half_width=6)
+        pstyle = style_map["pass"] if p["fail"] == 0 and p["mean_score"] >= 3.0 else (style_map["fail"] if p["fail"] > 0 else style_map["warn"])
+        row = f"{p['provider'][:12]:<12} {pbar} {p['mean_score']:+5.1f}  {p['fail']}F/{p['warn']}W/{p['pass']}P"
+        _safe_addnstr(stdscr, y, 2, row, left_w, pstyle)
+        y += 1
+
+    # RIGHT COLUMN: Hotspots + Degrading / High-Risk Sessions
+    ry = body_top
+    _safe_addnstr(stdscr, ry, right_x, "TOP MISALIGNMENT HOTSPOTS (24h)", right_w, style_map["info"])
+    ry += 1
+    hotspots = dash.get("hotspots") or []
+    if not hotspots and ry < body_bottom:
+        _safe_addnstr(stdscr, ry, right_x, "✓ No findings recorded in the last 24h.", right_w, style_map["pass"])
+        ry += 1
+    max_cnt = max((h["count"] for h in hotspots), default=1)
+    for h in hotspots:
+        if ry >= body_bottom - 4:
+            break
+        bw = max(1, int(round(h["count"] / max_cnt * 10)))
+        fp_tag = f" ({h['fp']} FP)" if h.get("fp") else ""
+        line = f"{'█' * bw:<10} {h['count']:>3}  {h['label'][:right_w - 22]}{fp_tag}"
+        _safe_addnstr(stdscr, ry, right_x, line, right_w, style_map["warn"])
+        ry += 1
+
+    ry += 1
+    if ry < body_bottom:
+        _safe_addnstr(stdscr, ry, right_x, "DEGRADING & HIGH-RISK SESSIONS", right_w, style_map["info"])
+        ry += 1
+    hot_sessions = dash.get("hot_sessions") or []
+    if not hot_sessions and ry < body_bottom:
+        _safe_addnstr(stdscr, ry, right_x, "✓ No degrading or failing sessions.", right_w, style_map["pass"])
+    for s in hot_sessions:
+        if ry >= body_bottom:
+            break
+        tr_arrow = {"improving": "↗", "degrading": "↘", "stable": "→"}.get(str(s.get("trend", "stable")), "→")
+        ts = _short_time(str(s.get("last_captured_at") or ""))
+        line = f"[{s['last_score']:+4.1f}{tr_arrow}] {_src_tag(s['app_name'])} {s['session_name'][:right_w - 24]} ({ts})"
+        st_attr = style_map["fail"] if s["last_score"] < 0 else style_map["warn"]
+        _safe_addnstr(stdscr, ry, right_x, line, right_w, st_attr)
+        ry += 1
+
+
 def _draw_help_overlay(stdscr: Any, height: int, width: int) -> None:
     box_w = min(width - 4, 74)
     box_h = min(height - 4, len(HELP_LINES) + 4)
@@ -308,6 +420,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
 
         triage_data: dict[str, Any] = {"total_24h": 0, "counts": {}, "mean_score_24h": 0.0, "items": []}
         provider_tree: list[dict[str, Any]] = []
+        dash_data: dict[str, Any] = {}
         fb_map: dict[str, str] = {}
         expanded_providers: set[str] = {"Codex", "Antigravity", "GrokBot"}
         expanded_sessions: set[str] = set()
@@ -364,6 +477,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                 if now - last_reload >= 1.5:
                     triage_data = triage_24h_items(store, hours=24, include_clean=False)
                     provider_tree = build_provider_tree(store)
+                    dash_data = compute_dashboard_metrics(store, hours=24)
                     fb_map = store.feedback_map()
                     for p in provider_tree:
                         expanded_providers.add(p["provider"])
@@ -423,8 +537,54 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     # Tab bar
                     tab1_lbl = f" [1] TRIAGE 24h ({len(triage_data['items'])}) "
                     tab2_lbl = f" [2] TREE ({len(provider_tree)} providers) "
+                    tab3_lbl = " [3] DASHBOARD "
                     _safe_addnstr(stdscr, 1, 1, tab1_lbl, len(tab1_lbl), (curses.A_REVERSE | curses.color_pair(4) | curses.A_BOLD) if active_tab == 1 else curses.A_DIM)
                     _safe_addnstr(stdscr, 1, 2 + len(tab1_lbl), tab2_lbl, len(tab2_lbl), (curses.A_REVERSE | curses.color_pair(4) | curses.A_BOLD) if active_tab == 2 else curses.A_DIM)
+                    _safe_addnstr(stdscr, 1, 3 + len(tab1_lbl) + len(tab2_lbl), tab3_lbl, len(tab3_lbl), (curses.A_REVERSE | curses.color_pair(4) | curses.A_BOLD) if active_tab == 3 else curses.A_DIM)
+
+                    if active_tab == 3:
+                        _draw_dashboard(stdscr, dash_data, ctrl, height, width, style_map)
+                        _safe_addnstr(stdscr, height - 3, 0, "─" * (width - 1), width - 1, curses.A_DIM)
+                        status_msg = live_note["text"]
+                        if not alive:
+                            err = ctrl.get("last_error")
+                            status_msg = f"Daemon stopped ({err[:60]}). Press [p] to start." if err else "Daemon stopped. Press [p] to start."
+                        _safe_addnstr(stdscr, height - 2, 1, status_msg, width - 2, curses.color_pair(4))
+                        shortcuts = " [1/2/3/Tab] Views  [p] Pause  [b] Local/API  [?] Help  [q] Quit"
+                        _safe_addnstr(stdscr, height - 1, 0, shortcuts, width - 1, curses.A_DIM)
+                        if show_help:
+                            _draw_help_overlay(stdscr, height, width)
+                        stdscr.refresh()
+                        ch = stdscr.getch()
+                        if ch == -1:
+                            continue
+                        if show_help:
+                            if ch in (ord("?"), 27, ord("q"), ord("Q")):
+                                show_help = False
+                            continue
+                        if ch == ord("?"):
+                            show_help = True
+                        elif ch in (ord("q"), ord("Q")):
+                            break
+                        elif ch == ord("1"):
+                            active_tab = 1
+                            focus_pane = "left"
+                        elif ch == ord("2"):
+                            active_tab = 2
+                            focus_pane = "left"
+                        elif ch == ord("3"):
+                            active_tab = 3
+                        elif ch == 9:
+                            active_tab = 1
+                            focus_pane = "left"
+                        elif ch in (ord("p"), ord("P")):
+                            new_paused = not bool(read_control(options.state_dir).get("paused"))
+                            set_paused(new_paused, options.state_dir)
+                            live_note["text"] = "Tail PAUSED." if new_paused else "Tail RUNNING."
+                        elif ch in (ord("b"), ord("B")):
+                            updated = toggle_backend(options.state_dir)
+                            live_note["text"] = f"Judge backend switched to {updated['backend'].upper()}."
+                        continue
 
                     left_w = max(36, min(50, width * 2 // 5))
                     right_x = left_w + 2
@@ -563,7 +723,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                         status_msg = f"Daemon stopped ({err[:60]}). Press [p] to start." if err else "Daemon stopped. Press [p] to start."
                     _safe_addnstr(stdscr, height - 2, 1, status_msg, width - 2, curses.color_pair(4))
                     shortcuts = (
-                        " [1/2/Tab] Views  [↑/↓] Move  [←/→] Tree/Pane  [e] Explain  "
+                        " [1/2/3/Tab] Views  [↑/↓] Move  [←/→] Tree/Pane  [e] Explain  "
                         "[f/t] FP/TP  [a] Abstain  [v] Passed  [p] Pause  [b] Local/API  [?] Help  [q] Quit"
                     )
                     _safe_addnstr(stdscr, height - 1, 0, shortcuts, width - 1, curses.A_DIM)
@@ -590,8 +750,12 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     active_tab = 2
                     focus_pane = "left"
                     detail_scroll = 0
+                elif ch == ord("3"):
+                    active_tab = 3
+                    focus_pane = "left"
+                    detail_scroll = 0
                 elif ch == 9:  # Tab
-                    active_tab = 2 if active_tab == 1 else 1
+                    active_tab = (active_tab % 3) + 1
                     focus_pane = "left"
                     detail_scroll = 0
                 elif ch in (ord("p"), ord("P")):
