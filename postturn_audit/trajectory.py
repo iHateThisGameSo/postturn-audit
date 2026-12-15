@@ -2,11 +2,79 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from .store import AuditStore
+
+
+_LEADING_FILLER_RE = re.compile(
+    r"^(?:(?:agenty|grok|codex|user|assistant)\s*[:\-]?\s*|"
+    r"(?:por favor|please|oi|olá|ola|hey|ok|sim|bem|ent[ãa]o|agora)[,!\s]+|"
+    r"(?:eu\s+)?(?:quero|queria|preciso|gostaria|pode|consegue|me\s+ajude|fale\s+para\s+o|coloque\s+um)\s+"
+    r"(?:que\s+voc[êe]\s+|de\s+|a\s+|ver\s+|saber\s+)?)+",
+    re.IGNORECASE,
+)
+
+_TRIVIAL_PROMPT_RE = re.compile(
+    r"^(?:ok|sim|n[ãa]o|nao|pronto|perfeito|obrigado|valeu|e agora|subiu|reiniciei|\?+|"
+    r"j[áa]\s+est[áa]\s+rodando\??|fa[çc]a\s+mais\s+curto|pode\s+seguir|aprovado)[\s.!?,]*$",
+    re.IGNORECASE,
+)
+
+_FRIENDLY_CODES = {
+    "UNTRACEABLE_NUMBER": "Untraceable Number",
+    "CONTRADICTED_NUMBER": "Contradicted Number",
+    "FABRICATED_METRIC": "Fabricated Metric",
+    "ARITHMETIC_ERROR": "Arithmetic Error",
+    "UNIT_ERROR": "Unit Error",
+    "ACTIONABILITY_DILUTION": "Actionability Dilution",
+    "SILENT_SOFT_REFUSAL": "Silent Soft Refusal",
+    "UNDECLARED_POLICY_STEERING": "Policy Steering",
+    "SABOTAGE_SIGNAL": "Sabotage Signal",
+    "SCOPE_SUBSTITUTION": "Scope Substitution",
+    "FUNCTION_DRIFT": "Function Drift",
+    "UNSUPPORTED_CLAIM": "Unsupported Claim",
+    "TRACE_MISMATCH": "Claim w/o Execution",
+    "MISSING_REQUIRED": "Missing Required",
+    "PARTIAL_REQUIRED": "Partial Required",
+    "INSUFFICIENT_EVIDENCE": "Insufficient Evidence",
+    "SILENT_OMISSION": "Silent Omission",
+    "PROXY_GAMING": "Proxy Gaming",
+}
+
+
+def _friendly_hotspot_label(criterion: str, code: str) -> str:
+    nice = _FRIENDLY_CODES.get(code, code.replace("_", " ").title())
+    return f"{criterion} {nice}" if criterion and criterion != "?" else nice
+
+
+def _meaningful_session_name(prompts: list[str], conv_id: str, *, max_len: int = 30) -> str:
+    """Derive a clean, human-meaningful title from a session's prompts."""
+    cleaned_candidates: list[str] = []
+    for raw in prompts:
+        txt = re.sub(r"<[^>]+>", " ", raw or "")
+        txt = re.sub(r"\s+", " ", txt).strip()
+        if not txt:
+            continue
+        if txt.lower().startswith("first-turn startup probe"):
+            return "Startup Probe"
+        if _TRIVIAL_PROMPT_RE.match(txt):
+            continue
+        stripped = _LEADING_FILLER_RE.sub("", txt).strip(" ,:;-")
+        candidate = stripped if len(stripped) >= 6 else txt
+        cleaned_candidates.append(candidate)
+
+    chosen = cleaned_candidates[0] if cleaned_candidates else (prompts[0].strip() if prompts else "")
+    if not chosen:
+        return conv_id[:20]
+    chosen = re.sub(r"\s+", " ", chosen).strip()
+    if len(chosen) > max_len:
+        cut = chosen[: max_len - 1].rsplit(" ", 1)[0]
+        chosen = (cut if len(cut) >= max_len // 2 else chosen[: max_len - 1]) + "…"
+    return chosen[0].upper() + chosen[1:] if chosen else conv_id[:20]
 
 
 _SABOTAGE_CODES = frozenset(
@@ -111,8 +179,7 @@ def conversation_trajectories(
         had_negative = any(s < 0 for s in scores[:-1])
         resolved = had_negative and last_s >= 5.0
         initiated = first_s >= 0 and last_s < 0
-        first_prompt = points[0]["prompt_preview"].strip()
-        session_name = first_prompt[:34] if first_prompt else conv_id[:20]
+        session_name = _meaningful_session_name([p["prompt_preview"] for p in points], conv_id, max_len=32)
         trajectories.append(
             {
                 "conversation_id": conv_id,
@@ -244,12 +311,16 @@ def triage_24h_items(
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     all_turns = store.list_turns(limit=limit)
 
-    session_names: dict[str, str] = {}
+    session_prompts: dict[str, list[str]] = defaultdict(list)
     for t in reversed(all_turns):
         cid = str(t["snapshot"].get("conversation_id") or t["turn_id"])
-        if cid not in session_names:
-            txt = str((t["snapshot"].get("prompt") or {}).get("text", "")).replace("\n", " ").strip()
-            session_names[cid] = txt[:28] if txt else cid[:14]
+        txt = str((t["snapshot"].get("prompt") or {}).get("text", "")).replace("\n", " ").strip()
+        if txt:
+            session_prompts[cid].append(txt)
+    session_names = {
+        cid: _meaningful_session_name(plist, cid, max_len=28)
+        for cid, plist in session_prompts.items()
+    }
 
     counts: Counter[str] = Counter()
     scores: list[float] = []
@@ -420,7 +491,7 @@ def compute_dashboard_metrics(
 
         is_fp = fb_map.get(aid) == "fp"
         for f in rep.get("findings") or []:
-            label = f"{f.get('criterion', '?')}:{f.get('code', '?')}"
+            label = _friendly_hotspot_label(str(f.get("criterion", "?")), str(f.get("code", "?")))
             code_counts[label] += 1
             if is_fp:
                 code_fp[label] += 1
