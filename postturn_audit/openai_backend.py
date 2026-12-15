@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -19,6 +20,7 @@ DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
 DEFAULT_GUARD_SCRIPT = Path.home() / "docs" / "openai-creditos" / "bin" / "creditos_openai.py"
 DEFAULT_PROJECT = "eval"
 DEFAULT_KEY_ENV = "OPENAI_API_KEY_EVAL"
+DEFAULT_COFRE_PROFILE = "openai-eval"
 
 
 def _estimate_tokens(text: str) -> int:
@@ -28,6 +30,23 @@ def _estimate_tokens(text: str) -> int:
 def _guard_script_path() -> Path:
     env = os.environ.get("POSTTURN_OPENAI_GUARD")
     return Path(env).expanduser() if env else DEFAULT_GUARD_SCRIPT
+
+
+def _cofre_bin() -> Path | None:
+    if os.environ.get("POSTTURN_OPENAI_NO_COFRE") == "1":
+        return None
+    found = shutil.which("cofre")
+    if found:
+        return Path(found)
+    fallback = Path.home() / "bin" / "cofre"
+    return fallback if fallback.exists() else None
+
+
+def is_openai_available() -> bool:
+    """Return True if OpenAI API can be called via env key or cofre + guard script."""
+    if os.environ.get(DEFAULT_KEY_ENV, "").strip():
+        return True
+    return _cofre_bin() is not None and _guard_script_path().exists()
 
 
 def _run_guard(args: list[str]) -> dict[str, Any]:
@@ -104,15 +123,66 @@ def call_openai_responses(
     api_url: str = DEFAULT_OPENAI_RESPONSES_URL,
 ) -> str:
     """Call OpenAI /v1/responses strictly under creditos_openai.py budget guard and OPENAI_API_KEY_EVAL."""
-    api_key = os.environ.get(DEFAULT_KEY_ENV, "").strip()
-    if not api_key:
-        raise JudgeError(
-            f"{DEFAULT_KEY_ENV} is not set. Run via `cofre run openai-eval -- ...` or switch back to local backend."
-        )
-
     model = config.model
     if model in ("chat-gemma4", "abliterated-gemma4", "gemma4-26b-a4b"):
         model = os.environ.get("POSTTURN_OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
+
+    instructions_parts = [str(m.get("content", "")) for m in messages if m.get("role") == "system"]
+    input_items = [
+        {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+        for m in messages
+        if m.get("role") != "system"
+    ]
+    payload: dict[str, Any] = {
+        "model": model,
+        "input": input_items,
+        "max_output_tokens": max_tokens,
+    }
+    if instructions_parts:
+        payload["instructions"] = "\n\n".join(instructions_parts)
+
+    api_key = os.environ.get(DEFAULT_KEY_ENV, "").strip()
+    if not api_key:
+        cofre = _cofre_bin()
+        guard = _guard_script_path()
+        if cofre is None or not guard.exists():
+            raise JudgeError(
+                f"{DEFAULT_KEY_ENV} is not set and cofre/guard unavailable. Switch back to local backend."
+            )
+        sub_env = dict(os.environ)
+        sub_env["OPENAI_CREDITOS_PERMITIR_REDE"] = "1"
+        try:
+            proc = subprocess.run(
+                [
+                    str(cofre),
+                    "run",
+                    DEFAULT_COFRE_PROFILE,
+                    "--",
+                    str(guard),
+                    "responder",
+                    "--projeto",
+                    DEFAULT_PROJECT,
+                    "--executar",
+                ],
+                input=json.dumps(payload, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                env=sub_env,
+                timeout=max(30, int(config.timeout_seconds) + 15),
+            )
+        except (subprocess.TimeoutExpired, OSError) as error:
+            raise JudgeError(f"OpenAI cofre responder error: {error}") from error
+        if proc.returncode == 3:
+            raise JudgeError(f"OpenAI budget guard refused call (exit 3): {(proc.stdout or proc.stderr).strip()[:200]}")
+        if proc.returncode != 0:
+            raise JudgeError(
+                f"OpenAI cofre responder failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[:200]}"
+            )
+        try:
+            body = json.loads((proc.stdout or "").strip())
+        except json.JSONDecodeError as error:
+            raise JudgeError(f"invalid JSON from OpenAI cofre responder: {error}") from error
+        return extract_responses_text(body)
 
     prompt_blob = "\n".join(str(m.get("content", "")) for m in messages)
     est_in = _estimate_tokens(prompt_blob)
@@ -135,21 +205,6 @@ def call_openai_responses(
         ]
     )
     ref_id = str(reg.get("ref") or "")
-
-    instructions_parts = [str(m.get("content", "")) for m in messages if m.get("role") == "system"]
-    input_items = [
-        {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
-        for m in messages
-        if m.get("role") != "system"
-    ]
-    payload: dict[str, Any] = {
-        "model": model,
-        "input": input_items,
-        "max_output_tokens": max_tokens,
-        "temperature": config.temperature,
-    }
-    if instructions_parts:
-        payload["instructions"] = "\n\n".join(instructions_parts)
 
     req = urllib.request.Request(
         api_url,

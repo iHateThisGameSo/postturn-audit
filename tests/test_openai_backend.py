@@ -20,7 +20,11 @@ class OpenAIBackendTests(unittest.TestCase):
         self.assertEqual(extract_responses_text(nested), '{"verdict": "pass"}')
 
     def test_missing_eval_key_is_rejected_without_network(self):
-        with mock.patch.dict(os.environ, {"OPENAI_API_KEY_EVAL": ""}, clear=False):
+        with mock.patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY_EVAL": "", "POSTTURN_OPENAI_NO_COFRE": "1"},
+            clear=False,
+        ):
             with self.assertRaises(JudgeError) as ctx:
                 call_openai_responses([{"role": "user", "content": "hi"}], JudgeConfig())
             self.assertIn("OPENAI_API_KEY_EVAL", str(ctx.exception))

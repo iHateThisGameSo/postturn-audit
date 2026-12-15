@@ -272,12 +272,16 @@ class RolloutDaemon:
                     self._emit("auditing", {"turn_id": snap["turn_id"], "prompt": extracted.prompt[:80]})
                     active_backend = get_backend(self.state_dir)
                     if active_backend == "api" and self.audit_fn is audit_turn:
-                        from .openai_backend import DEFAULT_KEY_ENV, DEFAULT_OPENAI_MODEL, call_openai_responses
+                        from .openai_backend import (
+                            DEFAULT_OPENAI_MODEL,
+                            call_openai_responses,
+                            is_openai_available,
+                        )
 
-                        if not os.environ.get(DEFAULT_KEY_ENV, "").strip():
+                        if not is_openai_available():
                             write_control(
                                 {
-                                    "last_error": f"{DEFAULT_KEY_ENV} not in daemon env; fell back to LOCAL",
+                                    "last_error": "OpenAI API unavailable (no key or cofre guard); fell back to LOCAL",
                                 },
                                 self.state_dir,
                             )
