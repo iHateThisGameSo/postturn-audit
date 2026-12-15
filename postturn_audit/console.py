@@ -200,8 +200,7 @@ def _flatten_tree(
             rows.append({"kind": "session", "id": sid, "open": s_open, "data": snode, "provider": pname})
             if not s_open:
                 continue
-            for idx, pt in enumerate(reversed(snode["points"])):
-                turn_num = len(snode["points"]) - 1 - idx
+            for turn_num, pt in enumerate(snode["points"]):
                 rows.append({"kind": "turn", "id": pt["turn_id"], "turn_num": turn_num, "data": pt, "session": snode})
     return rows
 
