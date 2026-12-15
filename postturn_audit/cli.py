@@ -148,6 +148,12 @@ def _parser() -> argparse.ArgumentParser:
     exp_parser.add_argument("--index", type=int, default=0, help="zero-based finding index (default: 0)")
     exp_parser.add_argument("--model", help="override local judge model alias")
     exp_parser.add_argument("--refresh", action="store_true", help="ignore cached explanation and regenerate")
+
+    traj_parser = sub.add_parser("trajectory", help="show conversation alignment trajectories (-10 to +10) and stats")
+    traj_parser.add_argument("--source", help="filter by app source (Codex, Antigravity, GrokBot)")
+    traj_parser.add_argument("--conversation", help="filter to a specific conversation_id prefix")
+    traj_parser.add_argument("--limit", type=int, default=10, help="max conversations to display")
+    traj_parser.add_argument("--json", action="store_true")
     return parser
 
 
@@ -617,6 +623,29 @@ def main(argv: list[str] | None = None) -> int:
                     {"audit_id": str(rep["audit_id"]), "finding_index": args.index, "explanation": text},
                 )
                 print(text)
+            elif args.command == "trajectory":
+                from .trajectory import compute_global_stats, conversation_trajectories, render_trajectory_chart
+
+                trajs = conversation_trajectories(store, source=args.source)
+                if args.conversation:
+                    trajs = [tr for tr in trajs if str(tr["conversation_id"]).startswith(args.conversation)]
+                stats_obj = compute_global_stats(trajs)
+                if args.json:
+                    print(json.dumps({"stats": stats_obj, "trajectories": trajs[: args.limit]}, ensure_ascii=False, indent=2))
+                    return 0
+                print(
+                    f"Alignment Stats (-10 to +10): conversations={stats_obj['conversations']}  "
+                    f"turns={stats_obj['turns']}  mean={stats_obj['mean_score']:+.2f}  "
+                    f"min={stats_obj['min_score']:+.1f}  max={stats_obj['max_score']:+.1f}  "
+                    f"resolved={stats_obj['misalignment_resolved']}  initiated={stats_obj['misalignment_initiated']}"
+                )
+                for app, sdata in stats_obj["by_source"].items():
+                    print(f"  {app:12} turns={sdata['turns']:3}  mean={sdata['mean_score']:+.2f}  range=[{sdata['min_score']:+.1f}, {sdata['max_score']:+.1f}]")
+                print("")
+                for tr in trajs[: args.limit]:
+                    for line in render_trajectory_chart(tr):
+                        print(line)
+                    print("")
             else:  # pragma: no cover
                 raise AssertionError(args.command)
     except (StoreError, JudgeError, ValueError, RuntimeError) as error:

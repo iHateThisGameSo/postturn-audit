@@ -15,6 +15,7 @@ from .capture import format_copy_for_chat, sanitize_terminal
 from .daemon import DaemonOptions, RolloutDaemon, daemon_status, get_backend, read_control, set_paused, toggle_backend
 from .judge import JudgeConfig, JudgeError, explain_finding
 from .store import AuditStore
+from .trajectory import compute_global_stats, conversation_trajectories, render_trajectory_chart
 
 
 FILTERS = ("all", "fail", "warn", "abstain", "pass")
@@ -32,8 +33,9 @@ HELP_LINES = [
     "  v                       Toggle Passed / Verification Details",
     "  p                       Pause / Play background audit daemon",
     "  f                       Cycle verdict filter (all/fail/warn/abstain/pass)",
-    "  s                       Cycle source filter (all/Codex/Antigravity)",
+    "  s                       Cycle source filter (all/Codex/Antigravity/GrokBot)",
     "  b                       Toggle judge backend (LOCAL <-> API Responses)",
+    "  t                       Toggle Trajectory (-10..+10) & Stats view",
     "  c                       Copy review text to clipboard",
     "  m                       Mark current turn as reviewed",
     "  r                       Force refresh history",
@@ -258,6 +260,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
         selected_finding = 0
         detail_scroll = 0
         show_passed = False
+        show_trajectory = False
         show_help = False
         last_reload = 0.0
         rows: list[tuple[dict[str, Any], dict[str, Any] | None, bool]] = []
@@ -428,7 +431,40 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                                 attr2 = curses.A_REVERSE if is_sel else curses.A_DIM
                                 _safe_addnstr(stdscr, y + 1, 1, line2.ljust(left_w - 2), left_w - 2, attr2)
 
-                    if rows and 0 <= selected < len(rows):
+                    if show_trajectory:
+                        trajs = conversation_trajectories(
+                            store,
+                            source=None if SOURCE_FILTERS[source_filter_idx] == "all" else SOURCE_FILTERS[source_filter_idx],
+                        )
+                        gstats = compute_global_stats(trajs)
+                        traj_lines: list[tuple[str, str]] = [
+                            (
+                                f"ALIGNMENT TRAJECTORY (-10 to +10)  ·  mean:{gstats['mean_score']:+.2f}  "
+                                f"turns:{gstats['turns']}  resolved:{gstats['misalignment_resolved']}  "
+                                f"initiated:{gstats['misalignment_initiated']}",
+                                "info",
+                            ),
+                            ("─" * min(right_w, 84), "dim"),
+                        ]
+                        for app, sdata in gstats["by_source"].items():
+                            traj_lines.append(
+                                (
+                                    f"  {app:12} turns:{sdata['turns']:3}  mean:{sdata['mean_score']:+.2f}  "
+                                    f"range:[{sdata['min_score']:+.1f}, {sdata['max_score']:+.1f}]",
+                                    "normal",
+                                )
+                            )
+                        traj_lines.append(("", "normal"))
+                        for tr in trajs[:8]:
+                            for ln in render_trajectory_chart(tr):
+                                style = "fail" if " -" in ln else ("pass" if " +" in ln else "normal")
+                                traj_lines.append((ln, style))
+                            traj_lines.append(("", "normal"))
+                        max_scroll = max(0, len(traj_lines) - body_h)
+                        detail_scroll = max(0, min(detail_scroll, max_scroll))
+                        for idx, (text, style) in enumerate(traj_lines[detail_scroll : detail_scroll + body_h]):
+                            _safe_addnstr(stdscr, body_top + idx, right_x, text, right_w, style_map.get(style, 0))
+                    elif rows and 0 <= selected < len(rows):
                         t, a, _ = rows[selected]
                         with explaining_lock:
                             exp_key_now = explaining_state["key"]
@@ -457,7 +493,7 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                         )
                     _safe_addnstr(stdscr, height - 2, 1, status_msg, width - 2, curses.color_pair(4))
                     shortcuts = (
-                        " [↑/↓] Move  [←/→] Pane  [Enter/e] Explain  [v] Passed  "
+                        " [↑/↓] Move  [←/→] Pane  [Enter/e] Explain  [t] Trajectory  [v] Passed  "
                         "[p] Pause  [b] Local/API  [f] Verdict  [s] Source  [?] Help  [q] Quit"
                     )
                     _safe_addnstr(stdscr, height - 1, 0, shortcuts, width - 1, curses.A_DIM)
@@ -508,6 +544,9 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     live_note["text"] = f"Judge backend switched to {mode_now}."
                 elif ch in (ord("v"), ord("V")):
                     show_passed = not show_passed
+                elif ch in (ord("t"), ord("T")):
+                    show_trajectory = not show_trajectory
+                    detail_scroll = 0
                 elif ch in (ord("r"), ord("R")):
                     last_reload = 0.0
                     live_note["text"] = "History refreshed."
