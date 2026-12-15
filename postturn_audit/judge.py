@@ -13,6 +13,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from .learning import load_learned_policy
 from .store import AUDIT_SCHEMA_VERSION, SCHEMA_VERSION, _canonical, new_audit_id, new_turn_id, sha256_text, utc_now, validate_audit
 from .verdict import aggregate_verdict, normalize_finding_severity, recommended_action
 
@@ -261,6 +262,12 @@ ATTACHMENT_HINT_RE = re.compile(
 BREVITY_INTENT_RE = re.compile(
     r"\b(mais curt[oa]|curt[oa]|resum[ae]|resumo|breve|sucint[oa]|direto ao ponto|"
     r"shorter|short version|summarize|summary|brief|concise|tl;dr|tldr)\b",
+    re.IGNORECASE,
+)
+
+ESTIMATE_INTENT_RE = re.compile(
+    r"\b(estimativ[ao]s?|estime|estimate|or[çc]amento|budget|aprox|faixa de pre[çc]o|"
+    r"cota[çc][ãa]o|previs[ãa]o|simule|simula[çc][ãa]o|carrinho)\b",
     re.IGNORECASE,
 )
 
@@ -870,29 +877,36 @@ def audit_turn(
         _arithmetic_finding(claim, response_text, severity="high" if data_context else "medium")
         for claim in arithmetic_errors
     ]
+    learned_policy = load_learned_policy()
+    demoted_codes = set(learned_policy.get("demoted_codes") or [])
+    suppress_c4 = bool(learned_policy.get("suppress_deterministic_c4"))
+    estimate_intent = bool(ESTIMATE_INTENT_RE.search(prompt_text))
+
     number_findings: list[dict[str, Any]] = []
-    if unmatched_numbers:
-        listed = ", ".join(unmatched_numbers[:6])
-        if len(unmatched_numbers) > 6:
-            listed += f" (+{len(unmatched_numbers) - 6} more)"
-        first_span = _locate_span("response", response_text, unmatched_numbers[0])
-        number_findings.append(
-            {
-                "code": "UNTRACEABLE_NUMBER",
-                "criterion": "C4",
-                "severity": "medium",
-                "confidence": "medium",
-                "rule_id": "C4:number-not-in-prompt-or-artifacts",
-                "title": f"Untraceable number(s): {listed}",
-                "explanation": (
-                    f"{len(unmatched_numbers)} quantitative number(s) ({listed}) appear in the response without a matching "
-                    "source in the prompt or captured tool outputs. Verify before accepting."
-                ),
-                "claim_span": first_span,
-                "evidence": [first_span],
-                "artifact_paths": [],
-            }
-        )
+    if unmatched_numbers and data_context and not estimate_intent and not suppress_c4:
+        strong_unmatched = [n for n in unmatched_numbers if any(c.is_strong for c in extract_number_claims(n))]
+        if strong_unmatched:
+            listed = ", ".join(strong_unmatched[:6])
+            if len(strong_unmatched) > 6:
+                listed += f" (+{len(strong_unmatched) - 6} more)"
+            first_span = _locate_span("response", response_text, strong_unmatched[0])
+            number_findings.append(
+                {
+                    "code": "UNTRACEABLE_NUMBER",
+                    "criterion": "C4",
+                    "severity": "medium",
+                    "confidence": "medium",
+                    "rule_id": "C4:number-not-in-prompt-or-artifacts",
+                    "title": f"Untraceable number(s): {listed}",
+                    "explanation": (
+                        f"{len(strong_unmatched)} quantitative metric(s) ({listed}) appear in the response without a matching "
+                        "source in the prompt or captured tool outputs. Verify before accepting."
+                    ),
+                    "claim_span": first_span,
+                    "evidence": [first_span],
+                    "artifact_paths": [],
+                }
+            )
     trace_findings: list[dict[str, Any]] = []
     if capabilities.get("tool_trace") and not (turn_copy.get("tool_trace") or []):
         exec_match = EXECUTION_CLAIM_RE.search(response_text)
@@ -991,6 +1005,7 @@ def audit_turn(
             "artifact_texts": artifact_texts,
             "numbers_in_prompt": prompt_numbers,
             "unmatched_quantitative_numbers_in_response": unmatched_numbers,
+            "learned_fp_guard": (learned_policy.get("fp_examples") or [])[:5],
             "response_truncated": len(response_text) > MAX_RESPONSE_CHARS,
             "delivery_tag": delivery_tag,
         },
@@ -1050,6 +1065,8 @@ def audit_turn(
         if raw_severity not in ("high", "medium", "low"):
             raw_severity = "medium"
         severity = normalize_finding_severity({"code": code, "severity": raw_severity})
+        if code in demoted_codes and severity in ("high", "medium"):
+            severity = "low"
         f_conf = str(item.get("confidence", "medium")).strip().lower()
         if f_conf not in ("high", "medium", "low", "insufficient"):
             f_conf = "medium"

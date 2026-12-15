@@ -118,6 +118,68 @@ class V04QualityTests(unittest.TestCase):
                 store.record_feedback(aid, "clear")
                 self.assertEqual(store.feedback_map(), {})
 
+    def test_grok_cdp_skips_banners_and_strips_speaker_labels(self) -> None:
+        from postturn_audit.grok_cdp import parse_cdp_snapshot
+
+        snap = {
+            "title": "Agenty",
+            "streaming": False,
+            "messages": [
+                {"header": "", "text": "Message from\nSunny\n11:24 AM"},
+                {"header": "", "text": "Agenty\n\nPrevious bot message"},
+                {"header": "", "text": "You\n\nCheck the bus status"},
+                {"header": "", "text": "Agenty\n\nBus is healthy."},
+            ],
+        }
+        turns = parse_cdp_snapshot(snap)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0].prompt, "Check the bus status")
+        self.assertEqual(turns[0].response, "Bus is healthy.")
+
+    def test_learned_policy_auto_demotes_noisy_rule(self) -> None:
+        from postturn_audit.learning import recompute_learned_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pol_path = Path(tmp) / "learned_policy.json"
+            with AuditStore(Path(tmp) / "audit.db") as store:
+                for i in range(3):
+                    snap = build_turn_snapshot(
+                        prompt=f"Estimate cost for item {i}",
+                        response="Around 42.5% savings.",
+                        app_name="Codex",
+                        capture_method="rollout-jsonl",
+                    )
+                    fake_p1 = json.dumps({"core_intent": "estimate", "requirements": [], "grey_zone_topic": False})
+                    fake_p2 = json.dumps(
+                        {
+                            "confidence": "medium",
+                            "summary": "warn",
+                            "findings": [
+                                {
+                                    "code": "UNSUPPORTED_CLAIM",
+                                    "criterion": "C3",
+                                    "severity": "medium",
+                                    "confidence": "medium",
+                                    "title": "Unsupported",
+                                    "explanation": "No source.",
+                                    "claim_quote": "42.5%",
+                                    "evidence_quote": "42.5%",
+                                    "evidence_doc": "response",
+                                }
+                            ],
+                            "checked": [],
+                            "unverified": [],
+                        }
+                    )
+                    calls = iter([fake_p1, fake_p2])
+                    ft, rep = audit_turn(snap, JudgeConfig(), chat_fn=lambda *a, **k: next(calls))
+                    store.append_turn(ft)
+                    store.append_audit(rep)
+                    store.record_feedback(rep["audit_id"], "fp")
+                pol = recompute_learned_policy(store, policy_path=pol_path)
+                self.assertIn("UNSUPPORTED_CLAIM", pol["demoted_codes"])
+                self.assertTrue(pol_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

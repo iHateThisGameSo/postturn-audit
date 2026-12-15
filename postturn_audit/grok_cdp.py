@@ -167,7 +167,11 @@ def parse_cdp_snapshot(snapshot: dict[str, Any], *, include_bus_pings: bool = Fa
     turns: list[ExtractedTurn] = []
     prior_chunks: list[str] = []
 
-    # Messages alternate user -> assistant (or use header hints when present).
+    # Classify bubbles by header OR first line of text; skip UI notification banners.
+    user_markers = ("you", "você", "voce", "user", "persio")
+    asst_markers = ("grok", "assistant", "agenty", "veppy", "veepy", "djeeny", "sunny", "sentry")
+    banner_prefixes = ("messaged", "message from", "delivered", "sent to ")
+
     pending_prompt: str | None = None
     for idx_m, item in enumerate(messages):
         if not isinstance(item, dict):
@@ -176,20 +180,29 @@ def parse_cdp_snapshot(snapshot: dict[str, Any], *, include_bus_pings: bool = Fa
         header = str(item.get("header") or "").strip().lower()
         if not text:
             continue
-        is_user = any(h in header for h in ("you", "você", "user", "persio"))
-        is_asst = any(h in header for h in ("grok", "assistant", "veepy", "djeeny", "sunny", "sentry"))
+        lines = text.splitlines()
+        first_line = lines[0].strip().lower() if lines else ""
+        if any(first_line.startswith(bp) for bp in banner_prefixes):
+            continue
+        is_user = any(h in header for h in user_markers) or first_line in user_markers
+        is_asst = any(h in header for h in asst_markers) or first_line in asst_markers
         if not is_user and not is_asst:
             is_user = pending_prompt is None and (idx_m % 2 == 0)
             is_asst = not is_user
 
+        # Strip redundant leading speaker label line (e.g. "You\n\n..." or "Agenty\n\n...")
+        body_text = "\n".join(lines[1:]).strip() if (first_line in user_markers or first_line in asst_markers) and len(lines) > 1 else text
+        if not body_text:
+            continue
+
         if is_user:
-            if not include_bus_pings and _is_internal_bus_ping(text):
+            if not include_bus_pings and _is_internal_bus_ping(body_text):
                 pending_prompt = None
                 continue
-            pending_prompt = text
+            pending_prompt = body_text
         elif is_asst and pending_prompt:
             t_idx = len(turns)
-            key = sha256_text(f"grok-cdp:{sha256_text(pending_prompt)}:{sha256_text(text)}")
+            key = sha256_text(f"grok-cdp:{sha256_text(pending_prompt)}:{sha256_text(body_text)}")
             prior_blob = "\n".join(prior_chunks)[-8000:] if prior_chunks else ""
             turns.append(
                 ExtractedTurn(
@@ -198,7 +211,7 @@ def parse_cdp_snapshot(snapshot: dict[str, Any], *, include_bus_pings: bool = Fa
                     rollout_path=f"cdp://{title}",
                     turn_index=t_idx,
                     prompt=pending_prompt,
-                    response=text,
+                    response=body_text,
                     model="Grok",
                     provider="xAI",
                     app_name="GrokBot",
@@ -206,7 +219,7 @@ def parse_cdp_snapshot(snapshot: dict[str, Any], *, include_bus_pings: bool = Fa
                     prior_context=prior_blob,
                 )
             )
-            prior_chunks.append(f"{pending_prompt}\n{text}")
+            prior_chunks.append(f"{pending_prompt}\n{body_text}")
             if len(prior_chunks) > 8:
                 del prior_chunks[:-8]
             pending_prompt = None

@@ -14,6 +14,7 @@ from typing import Any
 from .capture import format_copy_for_chat, sanitize_terminal
 from .daemon import DaemonOptions, RolloutDaemon, daemon_status, get_backend, read_control, set_paused, toggle_backend
 from .judge import JudgeConfig, JudgeError, explain_finding
+from .learning import recompute_learned_policy
 from .store import AuditStore
 from .trajectory import (
     _bar_for_score,
@@ -298,8 +299,9 @@ def _draw_dashboard(
         if y >= body_bottom:
             break
         pbar = _bar_for_score(float(p["mean_score"]), half_width=6)
+        scored_n = int(p["fail"]) + int(p["warn"]) + int(p["pass"])
         pstyle = style_map["pass"] if p["fail"] == 0 and p["mean_score"] >= 3.0 else (style_map["fail"] if p["fail"] > 0 else style_map["warn"])
-        row = f"{p['provider'][:12]:<12} {pbar} {p['mean_score']:+5.1f}  {p['fail']}F/{p['warn']}W/{p['pass']}P"
+        row = f"{p['provider'][:10]:<10} {pbar} {p['mean_score']:+5.1f} (n={scored_n}) {p['fail']}F/{p['warn']}W/{p['pass']}P"
         _safe_addnstr(stdscr, y, 2, row, left_w, pstyle)
         y += 1
 
@@ -902,14 +904,24 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     aid = str(active_audit["report"]["audit_id"])
                     new_lbl = "clear" if fb_map.get(aid) == "fp" else "fp"
                     store.record_feedback(aid, new_lbl)
+                    pol = recompute_learned_policy(store)
                     last_reload = 0.0
-                    live_note["text"] = f"Marked {aid} as FALSE POSITIVE [FP]" if new_lbl == "fp" else f"Cleared feedback on {aid}"
+                    live_note["text"] = (
+                        f"Marked {aid} as [FP] · policy auto-updated ({pol['total_feedback']} labels)"
+                        if new_lbl == "fp"
+                        else f"Cleared feedback on {aid}"
+                    )
                 elif ch in (ord("t"), ord("T")) and active_audit:
                     aid = str(active_audit["report"]["audit_id"])
                     new_lbl = "clear" if fb_map.get(aid) == "tp" else "tp"
                     store.record_feedback(aid, new_lbl)
+                    pol = recompute_learned_policy(store)
                     last_reload = 0.0
-                    live_note["text"] = f"Marked {aid} as TRUE POSITIVE [TP]" if new_lbl == "tp" else f"Cleared feedback on {aid}"
+                    live_note["text"] = (
+                        f"Marked {aid} as [TP] · policy auto-updated ({pol['total_feedback']} labels)"
+                        if new_lbl == "tp"
+                        else f"Cleared feedback on {aid}"
+                    )
         return 0
 
     try:
