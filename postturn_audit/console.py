@@ -415,12 +415,24 @@ def run_console(options: DaemonOptions, *, with_tail: bool = True) -> int:
                     left_w = max(36, min(50, width * 2 // 5))
                     right_x = left_w + 2
                     right_w = width - right_x - 1
-                    body_top = 3
-                    body_h = height - 6
+                    body_top = 4
+                    body_h = height - 7
 
                     _safe_addnstr(stdscr, 2, 0, "─" * left_w + "┬" + "─" * (width - left_w - 2), width - 1, curses.A_DIM)
+                    left_title = "TRIAGE 24h" if active_tab == 1 else "TREE"
+                    left_cue = f"▸ {left_title} [ACTIVE]" if focus_pane == "left" else f"  {left_title}"
+                    right_cue = "▸ DETAILS [ACTIVE]" if focus_pane == "right" else "  DETAILS"
+                    _safe_addnstr(
+                        stdscr, 3, 1, left_cue.ljust(left_w - 2), left_w - 2,
+                        (curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE) if focus_pane == "left" else curses.A_DIM,
+                    )
+                    _safe_addnstr(stdscr, 3, left_w, "│", 1, curses.color_pair(4) if focus_pane == "right" else curses.A_DIM)
+                    _safe_addnstr(
+                        stdscr, 3, right_x, right_cue.ljust(right_w), right_w,
+                        (curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE) if focus_pane == "right" else curses.A_DIM,
+                    )
                     for y in range(body_top, height - 3):
-                        _safe_addnstr(stdscr, y, left_w, "│", 1, curses.A_DIM)
+                        _safe_addnstr(stdscr, y, left_w, "│", 1, curses.color_pair(4) if focus_pane == "right" else curses.A_DIM)
 
                     # LEFT PANE
                     if active_tab == 1:
