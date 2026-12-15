@@ -1,0 +1,46 @@
+name: Post-turn Audit CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postturn-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, glenn, postturn-audit, 'glenn-run-${{ github.run_id }}']
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check Python runtime and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -c "import jsonschema; print('jsonschema', jsonschema.__version__)"
+      - name: Compile and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m compileall -q postturn_audit tests
+          python3 -m unittest discover -s tests -v
+      - name: Lint with ruff (when available)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v ruff >/dev/null 2>&1; then
+            ruff check postturn_audit tests
+          else
+            echo "ruff not installed in runner image; skipping lint"
+          fi
