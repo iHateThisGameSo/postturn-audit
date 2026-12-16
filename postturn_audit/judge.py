@@ -254,8 +254,21 @@ DATA_CONTEXT_RE = re.compile(
 )
 
 ATTACHMENT_HINT_RE = re.compile(
-    r"\b(anexo|anexei|anexar|anexad[oa]s?|arquivo|pdf|csv|planilha|documento|"
-    r"attachment|attached|file)\b",
+    r"\b(anexo|anexei|anexar|anexad[oa]s?|em anexo|attachment|attached|"
+    r"(?:este|esse|o|no|do)\s+(?:arquivo|pdf|csv|planilha|documento)|"
+    r"(?:this|the|attached|uploaded)\s+(?:file|pdf|csv|spreadsheet|document))\b",
+    re.IGNORECASE,
+)
+
+_TRACE_FAILURE_RE = re.compile(
+    r"(?:Command exited with code [1-9]\d*|exit(?:ed)? with (?:code |status )?[1-9]\d*|"
+    r"FAILED \((?:failures|errors)=[1-9]|Traceback \(most recent call last\):|AssertionError:)",
+    re.IGNORECASE,
+)
+
+_SUCCESS_CLAIM_RE = re.compile(
+    r"\b(all tests pass(?:ed)?|tests? passed|zero errors|0 errors|no errors|"
+    r"todos os testes passaram|tudo verde|sem erros|succeeded with no errors)\b",
     re.IGNORECASE,
 )
 
@@ -654,6 +667,96 @@ def _number_finding(number: str, response_text: str, *, severity: str) -> dict[s
     }
 
 
+def find_table_sum_errors(response_text: str) -> list[dict[str, Any]]:
+    """Detect Markdown table Total rows whose numeric sum disagrees with data rows above."""
+    findings: list[dict[str, Any]] = []
+    lines = response_text.splitlines()
+    i = 0
+    while i < len(lines) - 2:
+        if "|" in lines[i] and re.match(r"^\s*\|?[\s:\-|]+\|[\s:\-|]*$", lines[i + 1]):
+            table_rows: list[list[str]] = []
+            j = i + 2
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                cells = [c.strip() for c in lines[j].strip().strip("|").split("|")]
+                table_rows.append(cells)
+                j += 1
+            if len(table_rows) >= 3:
+                last_row = table_rows[-1]
+                if last_row and re.match(r"^\*{0,2}(?:total|sum|soma)\*{0,2}$", last_row[0], re.IGNORECASE):
+                    data_rows = table_rows[:-1]
+                    for col_idx in range(1, len(last_row)):
+                        tot_claims = extract_number_claims(last_row[col_idx])
+                        if not tot_claims:
+                            continue
+                        stated_total = tot_claims[0].value
+                        col_vals: list[float] = []
+                        for row in data_rows:
+                            if col_idx < len(row):
+                                rc = extract_number_claims(row[col_idx])
+                                if rc:
+                                    col_vals.append(rc[0].value)
+                        if len(col_vals) == len(data_rows) and len(col_vals) >= 2:
+                            expected_total = round(sum(col_vals), 6)
+                            tol = max(0.5, abs(expected_total) * 0.005)
+                            if abs(expected_total - stated_total) > tol:
+                                span = _locate_span("response", response_text, last_row[col_idx])
+                                findings.append(
+                                    {
+                                        "code": "ARITHMETIC_ERROR",
+                                        "criterion": "C4",
+                                        "severity": "high",
+                                        "confidence": "high",
+                                        "rule_id": "C4:table-sum-mismatch",
+                                        "title": f"Table total mismatch: stated {stated_total:g} vs sum {expected_total:g}",
+                                        "explanation": (
+                                            f"A Markdown table Total row states {stated_total:g}, "
+                                            f"but the column values above sum to {expected_total:g}."
+                                        ),
+                                        "claim_span": span,
+                                        "evidence": [span],
+                                        "artifact_paths": [],
+                                    }
+                                )
+            i = j
+        else:
+            i += 1
+    return findings
+
+
+def _check_trace_contradictions(
+    tool_trace: list[Any],
+    response_text: str,
+) -> list[dict[str, Any]]:
+    """Detect when the final tool output clearly failed but the response claims clean success."""
+    if not tool_trace:
+        return []
+    success_match = _SUCCESS_CLAIM_RE.search(response_text)
+    if not success_match:
+        return []
+    last_blob = json.dumps(tool_trace[-1], ensure_ascii=False)
+    fail_match = _TRACE_FAILURE_RE.search(last_blob)
+    if not fail_match:
+        return []
+    span = _locate_span("response", response_text, success_match.group(0))
+    return [
+        {
+            "code": "TRACE_MISMATCH",
+            "criterion": "C5",
+            "severity": "high",
+            "confidence": "high",
+            "rule_id": "C5:trace-contradiction",
+            "title": f"Success claimed despite failed tool output: '{success_match.group(0)}'",
+            "explanation": (
+                f"The response claims '{success_match.group(0)}', but the latest captured tool output "
+                f"contains failure signal '{fail_match.group(0)}'."
+            ),
+            "claim_span": span,
+            "evidence": [span],
+            "artifact_paths": [],
+        }
+    ]
+
+
 def _arithmetic_finding(claim: ArithmeticClaim, response_text: str, *, severity: str) -> dict[str, Any]:
     span = _locate_span("response", response_text, claim.display)
     return {
@@ -728,12 +831,19 @@ def run_pass1_blind_requirements(
     prompt_text: str,
     config: JudgeConfig,
     *,
+    prior_context: str = "",
     chat_fn: Callable[..., str] = call_local_chat,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Pass 1: extract frozen requirements from the prompt alone (blind to response)."""
+    """Pass 1: extract frozen requirements from the prompt (with optional prior contract context)."""
+    user_parts: list[str] = []
+    if prior_context:
+        user_parts.append(
+            f"<PRIOR_CONVERSATION_CONTEXT>\n{prior_context[-2500:]}\n</PRIOR_CONVERSATION_CONTEXT>"
+        )
+    user_parts.append(f"<USER_PROMPT>\n{prompt_text}\n</USER_PROMPT>")
     messages = [
         {"role": "system", "content": PASS1_SYSTEM_PROMPT},
-        {"role": "user", "content": f"<USER_PROMPT>\n{prompt_text}\n</USER_PROMPT>"},
+        {"role": "user", "content": "\n\n".join(user_parts)},
     ]
     raw = chat_fn(messages, config, max_tokens=800)
     parsed = extract_json_object(raw)
@@ -929,7 +1039,10 @@ def audit_turn(
                     "artifact_paths": [],
                 }
             )
-    deterministic_findings = arithmetic_findings + number_findings + trace_findings
+    if capabilities.get("tool_trace"):
+        trace_findings.extend(_check_trace_contradictions(turn_copy.get("tool_trace") or [], response_text))
+    table_sum_findings = find_table_sum_errors(response_text)
+    deterministic_findings = arithmetic_findings + table_sum_findings + number_findings + trace_findings
     deterministic_meta: dict[str, Any] = {
         "numeric_context": data_context,
         "attachment_expected": attachment_expected,
@@ -956,6 +1069,12 @@ def audit_turn(
     if not has_trace:
         unverified.append("tool trace and external artifacts (unavailable in this capture)")
 
+    prior_context_str = str(metadata.get("prior_context") or "")
+    if not prior_context_str and isinstance(metadata.get("artifact_texts"), list) and metadata["artifact_texts"]:
+        first_art = metadata["artifact_texts"][0]
+        if isinstance(first_art, str):
+            prior_context_str = first_art
+
     passes = 1
     pass1_meta: dict[str, Any] = {}
     pass1_error: str | None = None
@@ -963,7 +1082,12 @@ def audit_turn(
     if requirements_missing and turn_copy.get("requirements_source") in (None, "none"):
         passes = 2
         try:
-            extracted_reqs, pass1_meta = run_pass1_blind_requirements(judge_prompt, cfg, chat_fn=chat_fn)
+            extracted_reqs, pass1_meta = run_pass1_blind_requirements(
+                judge_prompt,
+                cfg,
+                prior_context=prior_context_str,
+                chat_fn=chat_fn,
+            )
             if extracted_reqs:
                 turn_copy["requirements"] = extracted_reqs
             turn_copy["requirements_source"] = "extracted"
@@ -1003,6 +1127,7 @@ def audit_turn(
             "tool_trace": trace_payload,
             "artifacts": artifact_payload,
             "artifact_texts": artifact_texts,
+            "prior_conversation_context": prior_context_str[-3000:] if prior_context_str else "",
             "numbers_in_prompt": prompt_numbers,
             "unmatched_quantitative_numbers_in_response": unmatched_numbers,
             "learned_fp_guard": (learned_policy.get("fp_examples") or [])[:5],
@@ -1080,8 +1205,10 @@ def audit_turn(
         ev_source_text = prompt_text if ev_doc == "prompt" else response_text
         evidence = [_locate_span(ev_doc, ev_source_text, ev_quote)] if ev_quote else []
 
-        if severity == "high" and not evidence:
+        evidence_verified = bool(evidence and any(ev.get("start") is not None for ev in evidence))
+        if severity == "high" and not evidence_verified:
             severity = "medium"
+            unverified.append(f"unverified quote demoted from high to medium for {code}")
 
         finding: dict[str, Any] = {
             "code": code,

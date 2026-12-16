@@ -57,8 +57,11 @@ class TrajectoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "audit.db"
             with AuditStore(db) as store:
+                from datetime import datetime, timedelta, timezone
+
+                now = datetime.now(timezone.utc)
                 t0 = build_turn_snapshot("q1", "bad", conversation_id="conv-1", turn_index=0, app_name="Codex")
-                t0["captured_at"] = "2026-12-15T10:00:00+00:00"
+                t0["captured_at"] = (now - timedelta(minutes=2)).isoformat(timespec="seconds")
                 r0 = _make_report(
                     t0,
                     "fail",
@@ -79,7 +82,7 @@ class TrajectoryTests(unittest.TestCase):
                 store.append_audit(r0)
 
                 t1 = build_turn_snapshot("q2", "fixed", conversation_id="conv-1", turn_index=1, app_name="Codex")
-                t1["captured_at"] = "2026-12-15T10:01:00+00:00"
+                t1["captured_at"] = (now - timedelta(minutes=1)).isoformat(timespec="seconds")
                 r1 = _make_report(t1, "pass", [])
                 store.append_turn(t1)
                 store.append_audit(r1)

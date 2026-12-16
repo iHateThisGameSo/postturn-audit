@@ -47,6 +47,7 @@ class ExtractedTurn:
             "source_app": self.app_name,
         }
         if self.prior_context:
+            meta["prior_context"] = self.prior_context
             meta["artifact_texts"] = [self.prior_context]
         snap = build_turn_snapshot(
             self.prompt,
